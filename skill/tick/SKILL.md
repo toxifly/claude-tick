@@ -1,63 +1,40 @@
 ---
 name: tick
-description: Wait on long-running work (training, evaluations, builds, other machines, other sessions' reports) without polling by hand. A background tick polls for free and wakes this session with one line only when something finished, failed, crashed, went idle, is overdue, or the prompt cache needs keeping warm. Use whenever you would otherwise schedule check-ins, run /loop or ScheduleWakeup for monitoring, or "check back in N minutes" on running jobs.
+description: Wait on long-running work (training, evaluations, builds, other machines, other sessions' reports) without polling by hand. A background tick polls for free and wakes this session with one line only when something finished, failed, crashed, hung, went idle, is late, or the prompt cache needs keeping warm. Use whenever you would otherwise schedule check-ins, run /loop or ScheduleWakeup for monitoring, or "check back in N minutes" on running jobs.
 ---
 
 # tick: event-driven check-ins
 
-`tick` (`~/.local/bin/tick`, repo `~/projects/claude-tick`) is a background waiter for this session. It polls jobs with shell commands (no tokens) and exits with one line, which wakes you:
+`tick` (repo `~/projects/claude-tick`) polls the jobs in this session's watch file at no token cost and exits with one line, which wakes you:
 
-- `NOTHING …` the keep-warm timer ran out and nothing happened. The line carries a short status.
-- `DUE …` something needs you:
-  - a `done` or `fail` line, or error lines (tracebacks, OOM, CUDA errors, segfaults by default);
-  - a tmux session or process gone before `done`;
-  - a hang: no output past the job's learned limit (the line says whether its CPU/GPU is still busy, "hung?", or idle), or no `progress` line past its learned limit while the log keeps growing;
-  - a job alive but idle (process tree near 0 CPU and GPU under 10%);
-  - a GPU idle with no job busy on the CPU, or idle past `idle_max_min` even with one;
-  - an `eta` the measured pace can't meet ("projected to finish … after eta"), an `eta` overdue, a `[[due]]` time reached, new files in an inbox, or a host unreachable.
+- `NOTHING …`: the keep-warm timer ran out and nothing happened.
+- `DUE …`: the line names what needs you: a `done`/`fail`/error line, a process gone, a hang (silent log, or no `progress` line, past a limit learned from the job's rhythm), a job or GPU idle, an `eta` missed or one the measured pace can't meet, a `[[due]]` time, inbox files, or a host unreachable.
 
-It also decides how long to sleep. If the next expected event is close, it wakes every 54 minutes to keep the 1-hour prompt cache warm. If the event is far away, it sleeps until then and lets Claude Code's idle compaction shrink the context first. The line ends with that decision and its numbers (`tick plan` prints them).
+Each condition is reported once and re-arms when it clears (`tick check` lists the active ones). The tick also picks its sleep: it wakes every 54 minutes to keep the prompt cache warm while the next expected event is near, and sleeps through idle compaction when it is far.
 
-## Jobs
+## Setup
 
-Run each long job in its own tmux session named after the job, on whichever machine runs it. Not in a separate Claude session, and not in a subagent waiting on it: a tmux job can be watched by anyone (`tmux attach`), its process tree gives the tick its CPU load, and only one session, the one that owns the work, runs a tick.
+Run each long job in its own tmux session named after it, not in another Claude session or a waiting subagent: anyone can `tmux attach`, and the tick reads its CPU load from the process tree. Only the session that owns the work runs a tick; stop any `/loop` or `ScheduleWakeup` for the same jobs.
 
-## Start
-
-1. `tick init` prints this session's watch file path (state lives in `~/.local/state/claude-tick/<session>/`). Edit it: one `[[watch]]` per job, `[[gpu]]` per machine whose GPU must stay busy, `[[due]]` for expected events that aren't a log line. The file's comments document every field.
-2. Review each job with `tick check`; it probes once without consuming events and prints a warning for every weak spot. Fix each one, or list it in the job's `skip_checks` with a comment saying why it doesn't apply. Read the job's log before choosing patterns:
-   - `log`: a glob covering every file the job writes across its stages, not only the driver's log.
-   - `progress`: a line printed only when work completes (a task or step finished). Never a heartbeat, elapsed or status line repeated on a timer: those keep the log growing through a hang.
-   - `count`: the job's done/total line, two groups. The tick measures the pace from it and projects the finish.
-   - `tmux` or `pgrep`, so a crash or an idle process shows.
-   - `eta`: see below.
-3. Start the tick with the Bash tool, `run_in_background: true`: `tick run`.
+1. `tick init` prints the watch file path; its comments document every field. Add one `[[watch]]` per job, a `[[gpu]]` per machine whose GPU must stay busy, and a `[[due]]` for expected events that aren't a log line. Read the job's log before choosing patterns:
+   - `log`: a glob covering every stage's files, not only the driver's log.
+   - `progress`: a line printed only when work completes, never a heartbeat or elapsed line on a timer (those keep a hung job's log growing).
+   - `count`: the done/total line, from which the tick measures the pace and projects the finish (`count_total` if the job stops before the printed total).
+   - `tmux` or `pgrep`, and an `eta` (below).
+2. `tick check` probes once without consuming events and warns about every weak spot. Fix each warning, or add it to the job's `skip_checks` with a comment saying why.
+3. Start `tick run` with the Bash tool, `run_in_background: true`.
 
 ## ETAs
 
-The `eta` decides how long the session sleeps and when a job counts as late, so it must come from measurement, never a guess:
+An `eta` sets how long you sleep and when a job is late, so it comes from measurement, never a guess: the tick's projection (`done ~HH:MM` in `tick check`, after 40 minutes of watching), plus the measured times of the same steps in an earlier run for work the count doesn't cover. With neither, leave `eta` out and say it is unknown. Report every ETA with its basis ("~17:50: 61 tasks/h over 3 h, 1,076 left").
 
-- From the tick's projection (`done ~HH:MM` in `tick check`, after 40 minutes of watching), the pace over the last `eta_window_h`.
-- For work the count doesn't cover (later stages, a readout), add the measured times of the same steps in an earlier run.
-- With neither, give no `eta`, say it is unknown, and set one once the projection appears.
+## On every wake
 
-When you report an ETA, give its basis: "~17:50: 61 tasks/h over the last 3 h, 1,076 left". On a "projected to finish after eta" wake, re-measure, update the `eta`, and tell the user what the new time changes.
+In one message, run `tick last` in the foreground and `tick run` in the background.
 
-Don't also run `/loop` or `ScheduleWakeup` for the same jobs; stop them when switching to tick (`ScheduleWakeup` with `stop: true`).
+- **`NOTHING`**: reply with that line verbatim; read and run nothing else.
+- **`DUE`**: check what it names (`tick check`, the logs, the run's own status tools), act within the authority the user gave you, update the watch file (next stage's `done` and `eta`, finished jobs removed), and report in plain words.
+  - Hang or error lines: read the log tail and process state (`py-spy dump`, `top -p`) first, then decide whether the job needs stopping, restarting or changing, or the watch needs tuning for a phase that is legitimately slow, silent or CPU-only. Never just silence the alarm.
+  - Late projection: re-measure, update the `eta`, and tell the user what the new time changes.
 
-## On every tick wake
-
-In one message, run `tick last` (foreground) and `tick run` (background) together.
-
-- **`NOTHING`**: reply with that line, verbatim, and nothing else. Read no files and run no other checks.
-- **`DUE`**: do the full check on what the line names: `tick check`, the named logs, the run's own status tools. Then act within the authority the user gave you, update the watch file (new job, next stage's `done` marker and `eta`, finished jobs removed), and report the result in plain words.
-  - A suspected hang or error lines: read the log tail and the process state (`py-spy dump`, `top -p`) before deciding. Decide whether the job needs stopping, restarting or changing, and whether the watch needs tuning (a phase that is legitimately silent or CPU-only). Don't just silence the alarm.
-
-The tick only reports a condition once; it re-arms when the condition clears. `tick check` lists conditions that are still active.
-
-## Keep it accurate
-
-- The watch file is the state; keep it current rather than re-stating it in prompts. Long-lived notes belong in the project's own docs.
-- Give every job an `eta` when you can estimate one. Without one the tick can't tell a quiet wait from a long one, and a late job is only noticed through `stall_min`.
-- When nothing runs or is queued, don't restart the tick; say so in your report.
-- After a user message, the tick keeps running. Restart it only if it is gone (no running background `tick run`).
+The watch file is the state: keep it current instead of restating it in prompts. When nothing runs or is queued, don't restart the tick, and say so. A user message doesn't stop the tick; restart it only if it is gone.
