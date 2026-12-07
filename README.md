@@ -1,0 +1,34 @@
+# claude-tick
+
+Event-driven check-ins for long-running Claude Code sessions. One background
+command polls jobs with plain shell (no tokens) and wakes the session with a
+single line: `NOTHING …` on the keep-warm timer, `DUE …` when a job finished,
+failed, crashed, went silent, left a GPU idle, ran past its ETA, or a planned
+event came up. The session-side routine lives in `skill/tick/SKILL.md`.
+
+## Install (each machine)
+
+    git clone git@github.com:toxifly/claude-tick.git ~/projects/claude-tick
+    ~/projects/claude-tick/install.sh      # ~/.local/bin/tick + ~/.claude/skills/tick
+
+Update with `git pull`; the links follow. Needs Python 3.11+ (tomllib), bash,
+and `ssh` aliases with `BatchMode` access for remote jobs.
+
+## Keep warm or sleep
+
+`claude_tick/cost.py` compares, in base-input-token units (1-hour cache write
+2x, output 5x, cache read 0.05x on Opus 5.5 / Sonnet 5.5, 0.025x on Fable and
+Mythos 5.x):
+
+- keep warm: `(wakes before the next expected event) x (read x context + quiet wake)`
+- let it go: above the idle-compaction threshold, `read x context + 5 x summary +
+  2 x post-compaction context`; below it, `2 x context` for a cold rewrite.
+
+Post-compaction context and summary size come from the session's own
+transcript (defaults 80k and 7k, measured across local transcripts). The
+quiet-wake cost defaults to 7k (`quiet_wake_tokens`). At ~225k context on Opus
+5.5 keeping warm wins below about 9 hours of quiet; on Fable 5.2, about 13.
+
+## Test
+
+    python3 tests/test_tick.py

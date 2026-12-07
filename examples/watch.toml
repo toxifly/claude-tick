@@ -1,0 +1,36 @@
+# claude-tick watch list for one session. Times are local, "YYYY-MM-DD HH:MM".
+# Edit freely while a tick runs: it is re-read on every poll.
+
+# [settings]              # all optional; defaults shown
+# poll_s = 120            # seconds between probes (shell only, no tokens)
+# keep_warm_s = 3240      # quiet wake interval when keeping the 1-hour cache warm
+# max_sleep_h = 24        # longest sleep when nothing is expected
+# settle_s = 300          # batch new inbox files for this long before waking
+# overdue_grace_min = 30  # an eta this late without `done` wakes the session
+# unreachable_after = 3   # failed probes in a row before a host counts as down
+# keep_warm_bias = 1.0    # >1 favours keeping warm over compacting
+
+# One block per running job. Only `name` is required; every check is optional.
+[[watch]]
+name = "train"
+# host = "intel-pc"                  # ssh alias; omit for this machine
+log = "/path/to/run.log"            # read incrementally: only new lines are matched
+done = "STAGEDONE"                  # regex: finished (expected end, not an alarm)
+fail = 'STAGEFAILED|exit\[[^]]*\]=[1-9]'   # regex: failure
+stall_min = 30                      # no activity this long = stalled or hung
+# activity = "/path/to/logs/*.log"  # glob: newest mtime counts as activity (default: `log` growth)
+tmux = "train"                      # tmux session must exist until `done`
+# pgrep = "python3"                 # process name that must exist until `done`
+# inbox = "/path/to/reports"        # new files here wake the session (batched)
+eta = "2026-12-08 04:00"            # expected end: drives the sleep decision and overdue alarm
+
+# GPU idle alarm, per host.
+[[gpu]]
+# host = "intel-pc"
+idle_below = 10      # percent utilisation
+idle_min = 15        # minutes below that before waking the session
+
+# Expected events that are not a log line: each wakes the session once.
+# [[due]]
+# at = "2026-12-08 09:00"
+# what = "read the evaluation report"
