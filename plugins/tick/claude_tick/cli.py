@@ -22,7 +22,6 @@ from .watch import DEFAULTS, Evaluator, hhmm, pace_text, patterns, span, wid
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "examples" / "watch.toml"
-ENTRY = ROOT / "tick.py"
 
 
 def state_dir(session):
@@ -118,7 +117,7 @@ def stop_previous(sd):
         pid = int((sd / "tick.pid").read_text())
         argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode().split("\0")
         if pid != os.getpid() and "run" in argv and any(
-                a and Path(a).resolve() == ENTRY for a in argv):
+                Path(a).name in ("tick", "tick.py") for a in argv[:2]):  # any version's copy
             os.kill(pid, signal.SIGTERM)
     except (OSError, ValueError):
         pass

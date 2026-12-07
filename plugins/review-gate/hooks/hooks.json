@@ -1,0 +1,9 @@
+{
+  "description": "Hold git push until new code is reviewed; hand the gate's notes to Claude after a push",
+  "hooks": {
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "timeout": 15,
+      "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/review-gate\" hook"}]}],
+    "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "timeout": 15,
+      "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/review-gate\" hook"}]}]
+  }
+}

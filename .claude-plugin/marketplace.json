@@ -1,0 +1,19 @@
+{
+  "name": "toxifly-claude",
+  "description": "tick (event-driven check-ins on long jobs) and review-gate (review before push)",
+  "owner": {
+    "name": "Adrian"
+  },
+  "plugins": [
+    {
+      "name": "tick",
+      "source": "./plugins/tick",
+      "description": "Wait on long-running jobs without polling: a background probe wakes the session with one line when something needs it"
+    },
+    {
+      "name": "review-gate",
+      "source": "./plugins/review-gate",
+      "description": "Hold Claude's git push until the code added since the last review has been simplified and reviewed"
+    }
+  ]
+}

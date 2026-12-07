@@ -5,7 +5,7 @@ description: Wait on long-running work (training, evaluations, builds, other mac
 
 # tick: event-driven check-ins
 
-`tick` (repo `~/projects/claude-tick`) polls the jobs in this session's watch file at no token cost and exits with one line, which wakes you:
+`tick` (plugin `tick@toxifly-claude`) polls the jobs in this session's watch file at no token cost and exits with one line, which wakes you:
 
 - `NOTHING …`: the keep-warm timer ran out and nothing happened.
 - `DUE …`: the line names what needs you: a `done`/`fail`/error line, a process gone, a hang (silent log, or no `progress` line, past a limit learned from the job's rhythm), a job or GPU idle, an `eta` missed or one the measured pace can't meet, a `[[due]]` time, inbox files, or a host unreachable.

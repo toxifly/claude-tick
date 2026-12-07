@@ -1,0 +1,6 @@
+{
+  "name": "tick",
+  "description": "Wait on long-running jobs without polling: a background probe wakes the session with one line when something needs it",
+  "author": {"name": "Adrian"},
+  "license": "MIT"
+}

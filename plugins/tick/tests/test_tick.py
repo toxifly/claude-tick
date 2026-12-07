@@ -17,7 +17,7 @@ WATCH = TMP / "state" / "test" / "watch.toml"
 
 
 def tick(cmd, timeout=30):
-    p = subprocess.run([sys.executable, str(ROOT / "tick.py"), cmd], env=ENV,
+    p = subprocess.run([sys.executable, str(ROOT / "bin" / "tick"), cmd], env=ENV,
                        capture_output=True, text=True, timeout=timeout)
     assert p.returncode == 0, p.stderr
     return p.stdout.strip()

@@ -1,22 +1,30 @@
-# claude-tick
+# toxifly-claude
 
-Event-driven check-ins for long-running Claude Code sessions. One background
-command polls jobs with a small stdlib Python probe, locally or over ssh (no
-tokens), and wakes the session with a single line: `NOTHING …` on the keep-warm timer, `DUE …` when a job finished,
-failed, crashed, went silent, left a GPU idle, ran past its ETA, or a planned
-event came up. The session-side routine lives in `skill/tick/SKILL.md`.
+Claude Code plugins, as a plugin marketplace:
+
+- **tick**: event-driven check-ins for long-running sessions. One background command polls
+  jobs with a small stdlib Python probe, locally or over ssh (no tokens), and wakes the
+  session with a single line: `NOTHING …` on the keep-warm timer, `DUE …` when a job
+  finished, failed, crashed, went silent, left a GPU idle, ran past its ETA, or a planned
+  event came up. Routine: `plugins/tick/skills/tick/SKILL.md`.
+- **review-gate**: holds Claude's `git push` until the code added since the last review has
+  been through `/simplify` and `/code-review --fix`. See below.
 
 ## Install (each machine)
 
-    git clone git@github.com:toxifly/claude-tick.git ~/projects/claude-tick
-    ~/projects/claude-tick/install.sh      # ~/.local/bin/tick + ~/.claude/skills/tick
+    claude plugin marketplace add toxifly/toxifly-claude
+    claude plugin install tick@toxifly-claude
+    claude plugin install review-gate@toxifly-claude
 
-Updates are pulled once a day by a cron entry `install.sh` adds; the links follow. Needs Python 3.11+ (tomllib) here,
+or `bash install.sh` (`ssh host bash -s < install.sh` for another machine), which also turns
+on auto-update for this marketplace and adds `tick` and `review-gate` to `~/.local/bin` for
+terminals. Claude Code checks for updates during interactive sessions; a new version loads
+in the next session or after `/reload-plugins`. tick needs Python 3.11+ (tomllib) here,
 `python3` on watched hosts, and `ssh` aliases with `BatchMode` access for them.
 
 ## Keep warm or sleep
 
-`claude_tick/cost.py` compares, in base-input-token units (1-hour cache write
+`plugins/tick/claude_tick/cost.py` compares, in base-input-token units (1-hour cache write
 2x, output 5x, cache read 0.05x on Opus 5.5 / Sonnet 5.5, 0.025x on Fable and
 Mythos 5.x):
 
@@ -31,17 +39,18 @@ the summary is ~7k output tokens. The quiet-wake cost defaults to 7k (`quiet_wak
 
 ## review-gate
 
-A second tool in this repo: a `PreToolUse` hook that holds Claude's `git push` until the
-code added since the last review has been through `/simplify` and `/code-review --fix`
-(skill `skill/review-gate/SKILL.md`). Docs, generated files and small changes pass; small
-changes to sensitive files (deploy, CI, auth, hooks, …) pass with a note that a
-`PostToolUse` hook hands to Claude to tell the user. A review is recorded as the commit-message trailer `Review-gate: reviewed`, so
-it travels with the branch. `install.sh` registers the hook in `~/.claude/settings.json`;
-per-repo tuning goes in `.review-gate.toml` (see the docstring of `review_gate.py`).
-It reads the command Claude runs (through `cd`, wrappers, `bash -c` and heredocs) but not
-script files, so a push from inside `./ship.sh` passes unchecked.
+A `PreToolUse` hook denies a push that carries unreviewed code; Claude then runs the skill
+(`plugins/review-gate/skills/review-gate/SKILL.md`). Docs, generated files and small changes
+pass; small changes to sensitive files (deploy, CI, auth, hooks, …) pass with a note that a
+`PostToolUse` hook hands to Claude to tell the user. A review is recorded as the
+commit-message trailer `Review-gate: reviewed`, so it travels with the branch. Per-repo
+tuning goes in `.review-gate.toml` (see the docstring of `review_gate.py`). It reads the
+command Claude runs (through `cd`, wrappers, `bash -c` and heredocs) but not script files,
+so a push from inside `./ship.sh` passes unchecked.
 
 ## Test
 
-    python3 tests/test_tick.py
-    python3 tests/test_review_gate.py
+    python3 plugins/tick/tests/test_tick.py
+    python3 plugins/review-gate/tests/test_review_gate.py
+
+To try a change before pushing: `claude --plugin-dir plugins/<name>`.
