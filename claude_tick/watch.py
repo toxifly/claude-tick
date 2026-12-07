@@ -82,9 +82,12 @@ class Evaluator:
                    fails[host] >= self.s["unreachable_after"])
 
     def watch(self, w, r, gpu):
-        """gpu: the host's highest GPU utilisation, or None when not probed.
+        """gpu: the host's highest GPU utilisation, or None when not probed. It counts for
+        this job only when one of the job's processes is on a GPU.
         Returns the job's CPU use in cores, or None when unknown."""
         name, key = w["name"], wid(w)
+        if "cpu" in r and not r["cpu"][2]:
+            gpu = None
         finished = self._lines(w, r)
         if "log" in r:
             self.latch(f"missing:{name}", f"{name}: log missing", r["log"][0] < 0)
@@ -103,7 +106,7 @@ class Evaluator:
             self._silence(w, r, load, busy)
             self._progress(w)
             idle = bool(alive) and all(alive) and cores is not None \
-                and cores < self.s["idle_cores"] and (gpu is None or gpu < 10)
+                and cores < self.s["idle_cores"] and (gpu or 0) < 10
             self.latch(f"idle:{name}", f"{name}: alive but idle {self.s['job_idle_min']}m+ ({load})",
                        self.held(f"job:{name}", idle, self.s["job_idle_min"]))
         if r.get("new"):

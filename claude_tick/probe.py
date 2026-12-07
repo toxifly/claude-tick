@@ -8,11 +8,13 @@ from .watch import errors_pattern
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
 MAX_NEW_BYTES = 4_000_000
 
-# Prints "<processes> <cpu seconds>" for the process trees under the root pids in
-# $R, counting reaped children (cutime/cstime) so short-lived workers still show.
+# Prints "<processes> <cpu seconds> <processes on a GPU>" for the process trees under
+# the root pids in argv[1] (GPU compute pids in argv[2]), counting reaped children
+# (cutime/cstime) so short-lived workers still show.
 TREE_CPU = (
     'import os,sys\n'
     'roots={int(x) for x in sys.argv[1].split()}\n'
+    'gpu={int(x) for x in sys.argv[2].split()}\n'
     'kids,cpu,hz={},{},os.sysconf("SC_CLK_TCK")\n'
     'for p in os.listdir("/proc"):\n'
     ' if not p.isdigit(): continue\n'
@@ -24,7 +26,7 @@ TREE_CPU = (
     'while todo:\n'
     ' p=todo.pop()\n'
     ' if p not in seen: seen.add(p); todo+=kids.get(p,[])\n'
-    'print(len(seen),round(sum(cpu[p] for p in seen),2))\n'
+    'print(len(seen),round(sum(cpu[p] for p in seen),2),len(seen&gpu))\n'
 )
 
 
@@ -38,7 +40,8 @@ def patterns(w):
 
 def build_script(watches, offsets, gpu, inbox_since):
     """watches: [(index, watch dict)] for one host. Every output line starts with @@."""
-    out = ["export LC_ALL=C", f"TREE_CPU={_q(TREE_CPU)}"]
+    out = ["export LC_ALL=C", f"TREE_CPU={_q(TREE_CPU)}",
+           'GP=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | tr "\\n" " ")']
     for i, w in watches:
         if w.get("log"):
             f, off = _q(w["log"]), offsets.get(i)
@@ -60,7 +63,7 @@ def build_script(watches, offsets, gpu, inbox_since):
         if w.get("pgrep"):
             out.append(f'P=$(pgrep -x {_q(w["pgrep"])}); [ -n "$P" ] && echo "@@{i} pgrep 1" || echo "@@{i} pgrep 0"; R="$R $P"')
         if w.get("tmux") or w.get("pgrep"):
-            out.append(f'[ -n "${{R// /}}" ] && echo "@@{i} cpu $(python3 -c "$TREE_CPU" "$R" 2>/dev/null)"')
+            out.append(f'[ -n "${{R// /}}" ] && echo "@@{i} cpu $(python3 -c "$TREE_CPU" "$R" "$GP" 2>/dev/null)"')
         if w.get("inbox"):
             out.append(f'find {_q(w["inbox"])} -maxdepth 1 -type f -newermt @{int(inbox_since)} '
                        f'-printf "@@{i} new %f\\n" 2>/dev/null | head -n 20')
@@ -84,7 +87,7 @@ LINE = re.compile(r"^@@(\S+) (\S+) ?(.*)$")
 
 
 def parse(text):
-    """{index: {"log": (size, mtime), "act": mtime, "cpu": (procs, seconds), "hit": [...],
+    """{index: {"log": (size, mtime), "act": mtime, "cpu": (procs, seconds, procs on a GPU), "hit": [...],
     "new": [...], "tmux"/"pgrep": bool, "rotated": bool}, "gpu": [(idx, util)]}"""
     res = {"gpu": []}
     for line in text.splitlines():
@@ -111,8 +114,8 @@ def parse(text):
             d["act"] = int(rest or 0)
         elif kind == "cpu":
             parts = rest.split()
-            if len(parts) == 2:
-                d["cpu"] = (int(parts[0]), float(parts[1]))
+            if len(parts) == 3:
+                d["cpu"] = (int(parts[0]), float(parts[1]), int(parts[2]))
         elif kind in ("tmux", "pgrep"):
             d[kind] = rest.strip() == "1"
     return res
