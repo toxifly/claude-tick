@@ -15,17 +15,17 @@ path = os.path.expanduser("~/.claude/settings.json")
 cfg = json.load(open(path)) if os.path.exists(path) else {}
 entry = {"matcher": "Bash", "hooks": [{"type": "command", "timeout": 15,
          "command": '"$HOME"/.local/bin/review-gate hook'}]}
-added = []
-for event in ("PreToolUse", "PostToolUse"):
-    hooks = cfg.setdefault("hooks", {}).setdefault(event, [])
-    if not any("review-gate hook" in h.get("command", "") for e in hooks for h in e.get("hooks", [])):
-        hooks.append(entry)
-        added.append(event)
-if added:
+ours = lambda e: any("review-gate hook" in h.get("command", "") for h in e.get("hooks", []))
+hooks = cfg.setdefault("hooks", {})
+before = json.dumps(hooks)
+pre = hooks.setdefault("PreToolUse", [])
+if not any(ours(e) for e in pre):
+    pre.append(entry)
+if json.dumps(hooks) != before:
     if os.path.exists(path):
         shutil.copy(path, path + ".bak")
     json.dump(cfg, open(path, "w"), indent=2)
-    print("added review-gate hooks", added, "to", path)
+    print("updated the review-gate hook in", path)
 PY
 PULL="0 * * * * find '$ROOT/.git/FETCH_HEAD' -mmin -1440 2>/dev/null | grep -q . || git -C '$ROOT' pull -q --ff-only >/dev/null 2>&1 # claude-tick auto-update"
 { crontab -l 2>/dev/null | grep -v '# claude-tick auto-update' || true; echo "$PULL"; } | crontab -

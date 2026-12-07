@@ -5,7 +5,7 @@ description: Review the code added since the last review before it is pushed: /s
 
 # review-gate: review before push
 
-A hook blocks Claude's `git push` while the push would carry code that was never reviewed: changes since the newest commit whose message has the line `Review-gate: reviewed`, or, before the first, since what is already on the remote. Docs, generated files and small changes pass without review; small changes to sensitive files (deploy, CI, auth, hooks, permissions, …) pass with a note you must relay to the user.
+A hook blocks Claude's `git push` while the push would carry code that was never reviewed: changes since the newest commit whose message has the line `Review-gate: reviewed`, or, before the first, since what is already on the remote. Docs, generated files and small changes pass without review; small changes to sensitive files (deploy, CI, auth, hooks, permissions, …) pass with a note the gate shows the user directly.
 
 ## Review
 
@@ -19,8 +19,8 @@ A hook blocks Claude's `git push` while the push would carry code that was never
 
 Say what the review changed that the user may want to know: behaviour changes, bugs fixed, removed or renamed code and interfaces, findings left unfixed and why, and anything that needs their decision. Skip cosmetic edits. One short paragraph or a few bullets.
 
-Also relay every gate note: a skipped review that touched sensitive files, or a push made without review on request (`REVIEW_GATE=skip git push …`, only when the user asked to skip). Say nothing about pushes the gate skipped as not worth reviewing (docs only, tiny changes).
+Push without review (`REVIEW_GATE=skip git push …`) only when the user asked to skip it; the gate then tells the user how much unreviewed code went out.
 
 ## Tuning
 
-`.review-gate.toml` at a repo's root adds to the defaults: `min_lines = 30`, `skip = [globs]` (never reviewed), `sensitive = [globs]` (noted when skipped). Globs match the path with a leading `/`, and `*` crosses directories, e.g. `"*/crates/ffi*"`.
+A `.review-gate.toml` at a repo's root sets `min_lines` and adds `skip` (never reviewed) and `sensitive` (noted when skipped) globs; `review-gate --help` documents them. Files marked `linguist-generated` or `linguist-documentation` in `.gitattributes` are skipped too.

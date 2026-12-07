@@ -1,6 +1,5 @@
 """Run: python3 tests/test_review_gate.py  (scratch git repos only, ~2 s)."""
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -12,7 +11,6 @@ sys.path.insert(0, str(ROOT))
 import review_gate as rg  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp())
-ENV = {**os.environ, "XDG_STATE_HOME": str(TMP / "state")}
 
 
 def sh(cwd, *cmd):
@@ -24,7 +22,7 @@ def repo(name):
     sh(TMP, "git", "init", "-q", "--bare", f"{name}.git")
     sh(TMP, "git", "clone", "-q", f"{name}.git", name)
     work = TMP / name
-    for k, v in (("user.name", "t"), ("user.email", "t@t"), ("init.defaultBranch", "main")):
+    for k, v in (("user.name", "t"), ("user.email", "t@t")):
         sh(work, "git", "config", k, v)
     commit(work, "README.md", "# r\n")
     sh(work, "git", "push", "-q", "-u", "origin", "HEAD:main")
@@ -43,12 +41,11 @@ def code(n, tag="x"):
     return "".join(f"{tag}{i} = {i}\n" for i in range(n))
 
 
-def hook(work, command, event="PreToolUse", key="t1"):
-    data = {"cwd": str(work), "hook_event_name": event, "tool_use_id": key,
-            "tool_input": {"command": command}}
-    out = subprocess.run([sys.executable, str(ROOT / "review_gate.py"), "hook"], env=ENV,
+def hook(work, command):
+    data = {"cwd": str(work), "hook_event_name": "PreToolUse", "tool_input": {"command": command}}
+    out = subprocess.run([sys.executable, str(ROOT / "review_gate.py"), "hook"],
                          input=json.dumps(data), capture_output=True, text=True, check=True).stdout
-    return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+    return json.loads(out) if out.strip() else None
 
 
 def test_decisions_by_size_kind_and_sensitivity():
@@ -110,24 +107,34 @@ def test_other_remote_branches_are_the_baseline():
 
 
 def test_push_detection():
-    cases = {"git push": "/c", "cd /r && make && git push": "/r", "git -C /r push -q": "/r",
-             'echo "git push"': None, "cd a; cd b && git push": "/c/a/b", "git pushx": None,
-             "REVIEW_GATE=skip git push origin x": "/c"}
+    cases = {"git push": [("/c", False)], "cd /r && make && git push": [("/r", False)],
+             "git -C /r push -q": [("/r", False)], 'echo "git push"': [],
+             "cd a; cd b && git status && git push": [("/c/a/b", False)], "git pushx": [],
+             "REVIEW_GATE=skip git push origin x": [("/c", True)],
+             "git -c core.x=1 --no-pager push": [("/c", False)],
+             'cd "/my dir" && git push': [("/my dir", False)],
+             "bash -c 'cd /r && git push'": [("/r", False)],
+             "cd /r\ngit push": [("/r", False)], "ls | grep push": []}
     for command, want in cases.items():
-        got = rg.push_repo(command, "/c")
-        assert (str(got) if got else None) == want, (command, got)
+        got = [(str(d), b) for d, b in rg.pushes(command, "/c")]
+        assert got == want, (command, got)
 
 
-def test_hook_blocks_and_hands_notes_over_after_the_push():
+def test_hook_denies_unreviewed_pushes_and_shows_notes_to_the_user():
     w = repo("hook")
     commit(w, "app.py", code(40))
-    out = hook(w, "git push")
+    out = hook(w, "git push")["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny" and "review-gate skill" in out["permissionDecisionReason"]
-    assert hook(w, "REVIEW_GATE=skip git push", key="t2") is None  # allowed, note saved
-    out = hook(w, "REVIEW_GATE=skip git push", event="PostToolUse", key="t2")
-    assert "skipped on request" in out["additionalContext"], out
-    assert hook(w, "REVIEW_GATE=skip git push", event="PostToolUse", key="t2") is None
-    assert hook(w, "ls", key="t3") is None
+    out = hook(w, "REVIEW_GATE=skip git push")
+    assert "without review on request" in out["systemMessage"] and "hookSpecificOutput" not in out
+    assert hook(w, "ls") is None and hook(TMP, "git push") is None  # not a push; not a repo
+
+
+def test_gitattributes_generated_files_are_not_reviewed():
+    w = repo("attrs")
+    commit(w, ".gitattributes", "schema/*.cs linguist-generated\n")
+    commit(w, "schema/Types.cs", code(100))
+    assert rg.decide(rg.plan(w))[0] == "skip"
 
 
 def test_repo_config_extends_the_defaults():
