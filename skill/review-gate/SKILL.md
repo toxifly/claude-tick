@@ -1,0 +1,26 @@
+---
+name: review-gate
+description: Review the code added since the last review before it is pushed: /simplify, then /code-review --fix, then commit and record the review. Use when a `git push` is blocked by review-gate, when the gate suggests a review, or when the user asks to review unpushed work before pushing.
+---
+
+# review-gate: review before push
+
+A hook blocks Claude's `git push` while the push would carry code that was never reviewed: changes since the newest commit whose message has the line `Review-gate: reviewed`, or, before the first, since what is already on the remote. Docs, generated files and small changes pass without review; small changes to sensitive files (deploy, CI, auth, hooks, permissions, …) pass with a note you must relay to the user.
+
+## Review
+
+1. `review-gate plan` in the repo: the commits, changed code lines per file, and the range (`<base>..HEAD`). Commit or stash unrelated uncommitted work first, so the review covers exactly the range.
+2. Run the `simplify` skill on that range (args: the range). Commit its edits ("Review: simplify").
+3. Run the `code-review` skill with `--fix` on the range again, now including the simplify commit: `medium --fix <base>..HEAD` under ~1,500 changed lines, `high --fix <base>..HEAD` above. Never `max` or `ultra` unless the user asked. Check each applied fix makes sense; revert any that doesn't, and say so. Commit the rest ("Review: fixes").
+4. Run the project's tests as its own instructions say (the cheapest gate that covers the changed code), fix what breaks, commit.
+5. `review-gate mark` adds `Review-gate: reviewed` to HEAD's message (amending it, as it is unpushed, or adding an empty "Review: no changes" commit if HEAD is already pushed). It refuses while tracked files have uncommitted changes. Then push.
+
+## Report to the user
+
+Say what the review changed that the user may want to know: behaviour changes, bugs fixed, removed or renamed code and interfaces, findings left unfixed and why, and anything that needs their decision. Skip cosmetic edits. One short paragraph or a few bullets.
+
+Also relay every gate note: a skipped review that touched sensitive files, or a push made without review on request (`REVIEW_GATE=skip git push …`, only when the user asked to skip). Say nothing about pushes the gate skipped as not worth reviewing (docs only, tiny changes).
+
+## Tuning
+
+`.review-gate.toml` at a repo's root adds to the defaults: `min_lines = 30`, `skip = [globs]` (never reviewed), `sensitive = [globs]` (noted when skipped). Globs match the path with a leading `/`, and `*` crosses directories, e.g. `"*/crates/ffi*"`.
