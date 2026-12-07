@@ -11,7 +11,7 @@ event came up. The session-side routine lives in `skill/tick/SKILL.md`.
     git clone git@github.com:toxifly/claude-tick.git ~/projects/claude-tick
     ~/projects/claude-tick/install.sh      # ~/.local/bin/tick + ~/.claude/skills/tick
 
-Update with `git pull`; the links follow. Needs Python 3.11+ (tomllib) here,
+Updates are pulled every 30 minutes by a cron entry `install.sh` adds; the links follow. Needs Python 3.11+ (tomllib) here,
 `python3` on watched hosts, and `ssh` aliases with `BatchMode` access for them.
 
 ## Keep warm or sleep
