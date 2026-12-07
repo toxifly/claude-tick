@@ -129,13 +129,17 @@ def plan(repo):
 
 def changes(repo, revs):
     commits, lines = [], {}
-    out = git(repo, "log", "-z", "--no-merges", "--topo-order", "--numstat", "--no-renames",
+    out = git(repo, "log", "-z", "--no-merges", "--topo-order", "--numstat", "-M",
               "--format=%x01%H %P", *revs)
     for chunk in out.split("\x01")[1:]:
         head, _, stats = chunk.partition("\0")
         commits.append(head.split())
-        for entry in filter(None, (e.lstrip("\n") for e in stats.split("\0"))):
+        fields = (e.lstrip("\n") for e in stats.split("\0"))
+        for entry in filter(None, fields):
             added, deleted, path = entry.split("\t", 2)
+            if not path:  # a moved file: its old and new paths follow, and only edits count
+                next(fields, None)
+                path = next(fields, "")
             lines[path] = lines.get(path, 0) + sum(int(n) for n in (added, deleted) if n.isdigit())
     return commits, lines
 

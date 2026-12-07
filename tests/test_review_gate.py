@@ -184,6 +184,17 @@ def test_subdirectory_unicode_names_and_a_repo_without_remotes():
     assert sh(w, "git", "diff", "--stat", p["range"])
 
 
+def test_a_moved_file_counts_only_its_edits():
+    w = repo("moves")
+    commit(w, "old dir/app.py", code(100))
+    rg.mark(w)
+    sh(w, "git", "mv", "old dir", "new dir")
+    (w / "new dir/app.py").write_text(code(100) + "extra = 1\n")
+    sh(w, "git", "commit", "-qam", "move")
+    p = rg.plan(w)
+    assert p["code"] == {"new dir/app.py": 1}, p
+
+
 def test_gitattributes_generated_files_are_not_reviewed():
     w = repo("attrs")
     commit(w, ".gitattributes", "schema/*.cs linguist-generated\n")
