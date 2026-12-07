@@ -22,6 +22,7 @@ def repo(name):
     sh(TMP, "git", "init", "-q", "--bare", f"{name}.git")
     sh(TMP, "git", "clone", "-q", f"{name}.git", name)
     work = TMP / name
+    sh(work, "git", "symbolic-ref", "HEAD", "refs/heads/main")
     for k, v in (("user.name", "t"), ("user.email", "t@t")):
         sh(work, "git", "config", k, v)
     commit(work, "README.md", "# r\n")
