@@ -114,7 +114,17 @@ def test_push_detection():
              "git -c core.x=1 --no-pager push": [("/c", False)],
              'cd "/my dir" && git push': [("/my dir", False)],
              "bash -c 'cd /r && git push'": [("/r", False)],
-             "cd /r\ngit push": [("/r", False)], "ls | grep push": []}
+             "cd /r\ngit push": [("/r", False)], "ls | grep push": [],
+             "make &&\ngit push": [("/c", False)], "(cd /r);\ngit push": [("/c", False)],
+             "make \\\n  && git push": [("/c", False)],
+             "sudo -u bot git push": [("/c", False)], "timeout 60 git push": [("/c", False)],
+             "nice -n 5 env -C /r git push": [("/r", False)],
+             "bash -lc 'cd /r && git push'": [("/r", False)],
+             "D=/r; cd $D && git push": [("/r", False)], "cd ${HOME}/r && git push":
+                 [(f"{Path.home()}/r", False)], "cd $(git rev-parse --show-toplevel) && git push":
+                 [("/c", False)], "export REVIEW_GATE=skip; git push": [("/c", True)],
+             "cat > ship.sh <<'EOF'\ngit push\nEOF\nchmod +x ship.sh": [],
+             "cd /r && bash <<EOF\ngit push\nEOF": [("/r", False)], "cat <<<push": []}
     for command, want in cases.items():
         got = [(str(d), b) for d, b in rg.pushes(command, "/c")]
         assert got == want, (command, got)
@@ -130,6 +140,32 @@ def test_hook_denies_unreviewed_pushes_and_shows_notes_to_the_user():
     assert hook(w, "ls") is None and hook(TMP, "git push") is None  # not a push; not a repo
 
 
+def test_every_reviewed_branch_is_excluded_after_a_merge():
+    w = repo("merge")
+    sh(w, "git", "checkout", "-q", "-b", "a")
+    commit(w, "a.py", code(40, "a"))
+    rg.mark(w)
+    sh(w, "git", "checkout", "-q", "-b", "b", "HEAD~1")
+    commit(w, "b.py", code(40, "b"))
+    rg.mark(w)
+    sh(w, "git", "merge", "-q", "--no-edit", "a")
+    assert rg.decide(rg.plan(w))[0] == "clear"
+
+
+def test_subdirectory_unicode_names_and_a_repo_without_remotes():
+    w = TMP / "local"
+    sh(TMP, "git", "init", "-q", "local")
+    for k, v in (("user.name", "t"), ("user.email", "t@t")):
+        sh(w, "git", "config", k, v)
+    commit(w, ".review-gate.toml", 'skip = ["*/vendor/*"]\n')
+    commit(w, "vendor/é.py", code(100))
+    commit(w, "src/é.py", code(40))
+    p = rg.plan(w / "src")
+    assert sorted(p["code"]) == [".review-gate.toml", "src/é.py"] and p["range"].startswith(
+        sh(w, "git", "hash-object", "-t", "tree", "/dev/null")), p
+    assert sh(w, "git", "diff", "--stat", p["range"])
+
+
 def test_gitattributes_generated_files_are_not_reviewed():
     w = repo("attrs")
     commit(w, ".gitattributes", "schema/*.cs linguist-generated\n")
@@ -143,6 +179,19 @@ def test_repo_config_extends_the_defaults():
     commit(w, "core/x.py", code(3))
     kind, msg = rg.decide(rg.plan(w))
     assert kind == "note" and "core/x.py" in msg and ".review-gate.toml" in msg, (kind, msg)
+
+
+def test_an_unusable_config_keeps_the_defaults_and_says_so():
+    w = repo("badcfg")
+    commit(w, ".review-gate.toml", 'min_lines = "10"\nskip = "*.py"\n')
+    commit(w, "app.py", code(40))
+    p = rg.plan(w)
+    assert p["min_lines"] == 30 and "min_lines, skip" in p["warning"], p
+    commit(w, ".review-gate.toml", "min_lines = [\n")
+    out = hook(w, "git push")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    out = hook(w, "REVIEW_GATE=skip git push")
+    assert "unreadable" in out["systemMessage"], out
 
 
 if __name__ == "__main__":

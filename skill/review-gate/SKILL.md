@@ -10,6 +10,7 @@ A hook blocks Claude's `git push` while the push would carry code that was never
 ## Review
 
 1. `review-gate plan` in the repo: the commits, changed code lines per file, and the range (`<base>..HEAD`). Commit or stash unrelated uncommitted work first, so the review covers exactly the range.
+   Both skills below act on this session's working directory. If the repo is elsewhere, don't launch them from here: they would review, and edit, the wrong repo. Run the same review with agents told the repo's absolute path, the range, and to report findings without editing; then apply the fixes yourself.
 2. Run the `simplify` skill on that range (args: the range). Commit its edits ("Review: simplify").
 3. Run the `code-review` skill with `--fix` on the range again, now including the simplify commit: `medium --fix <base>..HEAD` under ~1,500 changed lines, `high --fix <base>..HEAD` above. Never `max` or `ultra` unless the user asked. Check each applied fix makes sense; revert any that doesn't, and say so. Commit the rest ("Review: fixes").
 4. Run the project's tests as its own instructions say (the cheapest gate that covers the changed code), fix what breaks, commit.

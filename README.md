@@ -38,6 +38,8 @@ changes to sensitive files (deploy, CI, auth, hooks, …) pass with a note shown
 user. A review is recorded as the commit-message trailer `Review-gate: reviewed`, so
 it travels with the branch. `install.sh` registers the hook in `~/.claude/settings.json`;
 per-repo tuning goes in `.review-gate.toml` (see the docstring of `review_gate.py`).
+It reads the command Claude runs (through `cd`, wrappers, `bash -c` and heredocs) but not
+script files, so a push from inside `./ship.sh` passes unchecked.
 
 ## Test
 
