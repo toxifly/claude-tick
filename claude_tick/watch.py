@@ -166,9 +166,9 @@ class Evaluator:
         name, need = w["name"], w.get("progress_min")
         if not (w.get("progress") and need):
             return
-        prog = js.setdefault("prog", ["(none yet)", self.now])
+        prog = js.setdefault("prog", ["", self.now])
         self.latch(f"noprogress:{name}",
-                   f"{name}: no progress {span(self.now - prog[1])} (last: {prog[0][:80]})",
+                   f"{name}: no progress {span(self.now - prog[1])} (last: {prog[0][:80] or 'none yet'})",
                    self.now - prog[1] >= need * 60)
 
     def gpus(self, host, rule, utils, busy_jobs):

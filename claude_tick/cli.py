@@ -175,8 +175,8 @@ def cmd_check(sd, session):
     print(f"{hhmm(now)} | {status_line(status)}")
     for w in cfg.get("watch", []):
         js = st["jobs"].get(wid(w), {})
-        gaps = js.get("gaps") or [0]
-        quiet = f", quiet {span(now - js['act'])} (longest normal gap {span(max(gaps))})" if js.get("act") else ""
+        gap = f" (longest normal gap {span(max(js['gaps']))})" if js.get("gaps") else ""
+        quiet = f", quiet {span(now - js['act'])}{gap}" if js.get("act") else ""
         print(f"  {w['name']}{', done' if js.get('done') else ''}{quiet}")
     print("  new since the last poll: " + ("; ".join(ev.events + ev.soft) or "nothing"))
     print("  active conditions: " + (", ".join(st["latched"]) or "none"))
