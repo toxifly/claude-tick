@@ -1,4 +1,4 @@
-"""Run: python3 tests/test_tick.py  (local probes only, ~15 s)."""
+"""Run: python3 plugins/tick/tests/test_tick.py  (local probes only, ~15 s)."""
 import os
 import subprocess
 import sys

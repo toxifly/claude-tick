@@ -1,4 +1,4 @@
-"""Run: python3 tests/test_review_gate.py  (scratch git repos only, ~2 s)."""
+"""Run: python3 plugins/review-gate/tests/test_review_gate.py  (scratch git repos only, ~2 s)."""
 import json
 import os
 import subprocess
