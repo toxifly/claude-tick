@@ -1,8 +1,8 @@
 # claude-tick
 
 Event-driven check-ins for long-running Claude Code sessions. One background
-command polls jobs with plain shell (no tokens) and wakes the session with a
-single line: `NOTHING …` on the keep-warm timer, `DUE …` when a job finished,
+command polls jobs with a small stdlib Python probe, locally or over ssh (no
+tokens), and wakes the session with a single line: `NOTHING …` on the keep-warm timer, `DUE …` when a job finished,
 failed, crashed, went silent, left a GPU idle, ran past its ETA, or a planned
 event came up. The session-side routine lives in `skill/tick/SKILL.md`.
 
@@ -11,8 +11,8 @@ event came up. The session-side routine lives in `skill/tick/SKILL.md`.
     git clone git@github.com:toxifly/claude-tick.git ~/projects/claude-tick
     ~/projects/claude-tick/install.sh      # ~/.local/bin/tick + ~/.claude/skills/tick
 
-Update with `git pull`; the links follow. Needs Python 3.11+ (tomllib), bash,
-and `ssh` aliases with `BatchMode` access for remote jobs.
+Update with `git pull`; the links follow. Needs Python 3.11+ (tomllib) here,
+`python3` on watched hosts, and `ssh` aliases with `BatchMode` access for them.
 
 ## Keep warm or sleep
 
@@ -26,8 +26,7 @@ Mythos 5.x):
 
 Post-compaction context depends on size: measured medians of 43k below 150k,
 48k at 150-200k and ~80k above (the session's own history is used above 200k);
-the summary is ~7k output tokens. The
-quiet-wake cost defaults to 7k (`quiet_wake_tokens`). At ~225k context on Opus
+the summary is ~7k output tokens. The quiet-wake cost defaults to 7k (`quiet_wake_tokens`). At ~225k context on Opus
 5.5 keeping warm wins below about 9 hours of quiet; on Fable 5.2, about 13.
 
 ## Test

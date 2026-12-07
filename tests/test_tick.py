@@ -106,34 +106,64 @@ def test_alive_but_idle_job_and_error_lines():
         p.kill()
 
 
-def test_gpu_idle_waits_while_a_job_works_on_the_cpu():
+def test_python_regexes_and_failures_not_crowded_out():
+    log5 = TMP / "noisy.log"
+    log5.write_text("start\n")
+    watch('progress = \'step (?:\\d+)\'\nprogress_min = 60', log=log5)
+    tick("run")
+    lines = "\n".join(["STAGEFAILED here"] + [f"step {i}" for i in range(200)])
+    log5.write_text(log5.read_text() + lines + "\n")
+    out = tick("run")
+    assert "job FAIL: STAGEFAILED here" in out, out
+
+
+def test_check_shows_new_events_without_consuming_them():
+    log6 = TMP / "check.log"
+    log6.write_text("start\n")
+    watch(log=log6)
+    tick("run")
+    log6.write_text(log6.read_text() + "exit[x]=1 STAGEFAILED\n")
+    assert "job FAIL" in tick("check")
+    assert "job FAIL" in tick("check")
+    assert "job FAIL" in tick("run")
+
+
+def evaluator(st, minute):
     from claude_tick.watch import DEFAULTS, Evaluator
-    cfg, st = {"settings": dict(DEFAULTS)}, {}
+    return Evaluator({"settings": dict(DEFAULTS)}, st, now=1_000_000 + minute * 60)
+
+
+def test_gpu_idle_waits_while_a_job_works_on_the_cpu():
     rule = {"idle_below": 10, "idle_min": 15, "idle_max_min": 90}
-    for minute, busy, expect in ((0, ["job"], False), (30, ["job"], False), (91, ["job"], True)):
-        ev = Evaluator(cfg, st, now=1_000_000 + minute * 60)
-        ev.gpus("", rule, [("0", 0)], busy)
+    st = {}
+    for minute, expect in ((0, False), (30, False), (91, True)):
+        ev = evaluator(st, minute)
+        ev.gpus("local", rule, [("0", 0)], ["job"])
         assert bool(ev.events) == expect, (minute, ev.events)
     st = {}
     for minute, expect in ((0, False), (16, True)):
-        ev = Evaluator(cfg, st, now=1_000_000 + minute * 60)
-        ev.gpus("", rule, [("0", 0)], [])
+        ev = evaluator(st, minute)
+        ev.gpus("local", rule, [("0", 0)], [])
         assert bool(ev.events) == expect, (minute, ev.events)
 
 
-def test_silence_limit_learns_from_the_jobs_own_gaps():
-    from claude_tick.watch import DEFAULTS, Evaluator
-    cfg, st = {"settings": dict(DEFAULTS)}, {}
+def test_silence_limit_learns_normal_gaps_but_not_hangs():
     w = {"name": "j", "log": "/x", "stall_min": 30}
-    t0 = 1_000_000
-    for minute, act in ((0, t0), (50, t0 + 45 * 60), (60, t0 + 45 * 60)):
-        Evaluator(cfg, st, now=t0 + minute * 60).watch(w, {"act": act}, None)
-    ev = Evaluator(cfg, st, now=t0 + 120 * 60)  # 75 min quiet, below 2 x 45 min
-    ev.watch(w, {"act": t0 + 45 * 60}, None)
+    st, t0 = {}, 1_000_000
+    writes = {0: 0, 26: 25}  # a normal 25-minute gap, under the 30-minute floor
+    last = 0
+    for minute in range(0, 27, 2):
+        last = writes.get(minute, last)
+        evaluator(st, minute).job(w, {"act": t0 + last * 60}, None)
+    ev = evaluator(st, 25 + 45)  # 45 min quiet, under 2 x 25
+    ev.job(w, {"act": t0 + 25 * 60}, None)
     assert not ev.events, ev.events
-    ev = Evaluator(cfg, st, now=t0 + 140 * 60)
-    ev.watch(w, {"act": t0 + 45 * 60}, None)
-    assert ev.events and "limit 1h30m" in ev.events[0], ev.events
+    ev = evaluator(st, 25 + 51)
+    ev.job(w, {"act": t0 + 25 * 60}, None)
+    assert ev.events and "limit 50m" in ev.events[0], ev.events
+    ev = evaluator(st, 25 + 53)  # the hang ends: its gap must not raise the limit
+    ev.job(w, {"act": t0 + 77 * 60}, None)
+    assert max(st["jobs"][next(iter(st["jobs"]))]["gaps"]) == 25 * 60
 
 
 def test_plan_prefers_compaction_only_for_long_waits():

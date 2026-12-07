@@ -2,7 +2,7 @@
 
   tick run     poll until something needs the session, then print one line and exit
   tick last    print the line of the last finished run
-  tick check   one poll, full detail, no latching (for the full check after DUE)
+  tick check   one poll on a copy of the state, full detail (consumes nothing)
   tick plan    the keep-warm vs sleep decision with its numbers
   tick init    create the watch file for this session and print its path
 """
@@ -18,9 +18,11 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import cost, probe
-from .watch import DEFAULTS, Evaluator, hhmm, span, wid
+from .watch import DEFAULTS, Evaluator, hhmm, patterns, span, wid
 
-TEMPLATE = Path(__file__).resolve().parent.parent / "examples" / "watch.toml"
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATE = ROOT / "examples" / "watch.toml"
+ENTRY = ROOT / "tick.py"
 
 
 def state_dir(session):
@@ -34,9 +36,8 @@ def load_cfg(sd):
     with open(sd / "watch.toml", "rb") as f:
         cfg = tomllib.load(f)
     cfg["settings"] = {**DEFAULTS, **cfg.get("settings", {})}
-    for w in cfg.get("watch", []):
-        if "name" not in w:
-            raise ValueError("every [[watch]] needs a name")
+    if any("name" not in w for w in cfg.get("watch", [])):
+        raise ValueError("every [[watch]] needs a name")
     return cfg
 
 
@@ -53,51 +54,55 @@ def save_state(sd, st):
     tmp.replace(sd / "state.json")
 
 
+def host_of(item):
+    return item.get("host") or "local"
+
+
 def prune(cfg, st):
-    names = {w["name"] for w in cfg.get("watch", [])}
-    ids = {wid(w) for w in cfg.get("watch", [])}
-    keep = lambda k: k.split(":", 1)[0] in ("unreachable", "gpuidle") or k.split(":", 1)[1] in names
-    st["latched"] = [k for k in st.get("latched", []) if keep(k)]
-    for k in ("offsets", "grew", "done"):
-        st[k] = {i: v for i, v in st.get(k, {}).items() if i in ids}
+    """Forget jobs and hosts that are no longer watched."""
+    watches = cfg.get("watch", [])
+    names = {w["name"] for w in watches}
+    hosts = {host_of(x) for x in watches + cfg.get("gpu", [])}
+    st["jobs"] = {k: v for k, v in st.get("jobs", {}).items() if k in {wid(w) for w in watches}}
+    st["hosts"] = {k: v for k, v in st.get("hosts", {}).items() if k in hosts}
+    owner = lambda k: k.split(":", 1)[1].split("#")[0]
+    st["latched"] = [k for k in st.get("latched", []) if owner(k) in names | hosts]
 
 
 def poll(cfg, st, now):
-    """One probe per host. Returns the evaluator and a short per-item status."""
+    """One probe per host; returns the evaluator and a short status per item."""
     ev = Evaluator(cfg, st, now)
     by_host = defaultdict(list)
-    for i, w in enumerate(cfg.get("watch", [])):
-        by_host[w.get("host", "")].append((i, w))
-    gpu_rules = {g.get("host", ""): g for g in cfg.get("gpu", [])}
+    for w in cfg.get("watch", []):
+        by_host[host_of(w)].append(w)
+    gpu_rules = {host_of(g): g for g in cfg.get("gpu", [])}
     for h in gpu_rules:
-        by_host.setdefault(h, [])  # GPU-only hosts still get probed
-    since = st.get("inbox_since", now)
+        by_host.setdefault(h, [])
     status = {}
-    for host, items in by_host.items():
-        offsets = {i: st["offsets"].get(wid(w)) for i, w in items}
-        out = probe.run(host, probe.build_script(items, offsets, True, since))
-        ev.host_result(host, out is not None)
-        if out is None:
-            status[host or "local"] = "unreachable"
+    for host, watches in by_host.items():
+        spec = {"since": st.get("inbox_since", now), "jobs": {
+            str(i): {"log": w.get("log"), "off": st["jobs"].get(wid(w), {}).get("off"),
+                     "pats": patterns(w), "activity": w.get("activity"), "tmux": w.get("tmux"),
+                     "pgrep": w.get("pgrep"), "inbox": w.get("inbox")}
+            for i, w in enumerate(watches)}}
+        res = probe.run(host, spec)
+        ev.host_result(host, res is not None)
+        if res is None:
+            status[host] = "unreachable"
             continue
-        res = probe.parse(out)
-        gpu = max((u for _, u in res["gpu"]), default=None)
-        busy = []
-        for i, w in items:
-            if (ev.watch(w, res.get(i, {}), gpu) or 0) >= cfg["settings"]["busy_cores"]:
-                busy.append(w["name"])
+        host_gpu = max((u for _, u in res["gpu"]), default=None)
+        busy = [w["name"] for i, w in enumerate(watches)
+                if (ev.job(w, res["jobs"].get(str(i), {}), host_gpu) or 0) >= cfg["settings"]["busy_cores"]]
         if host in gpu_rules:
             ev.gpus(host, gpu_rules[host], res["gpu"], busy)
-    status.update(ev.status)
     st["inbox_since"] = now
     ev.dues(cfg.get("due", []))
-    return ev, status
+    return ev, {**status, **ev.status}
 
 
 def decide(cfg, st, session, now):
     s = cfg["settings"]
-    ev = Evaluator(cfg, st, now)
-    t, what = ev.next_expected(cfg)
+    t, what = Evaluator(cfg, st, now).next_expected()
     max_sleep = s["max_sleep_h"] * 3600
     wait = min(t - now, max_sleep) if t else max_sleep
     p = cost.plan(cost.read_session(session), wait, s["keep_warm_s"], s["quiet_wake_tokens"],
@@ -108,9 +113,12 @@ def decide(cfg, st, session, now):
 
 
 def stop_previous(sd):
+    """Stop this session's earlier `tick run`, however it was launched."""
     try:
         pid = int((sd / "tick.pid").read_text())
-        if pid != os.getpid() and b"tick.py" in Path(f"/proc/{pid}/cmdline").read_bytes():
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode().split("\0")
+        if pid != os.getpid() and "run" in argv and any(
+                a and Path(a).resolve() == ENTRY for a in argv):
             os.kill(pid, signal.SIGTERM)
     except (OSError, ValueError):
         pass
@@ -122,6 +130,10 @@ def finish(sd, line):
     with open(sd / "history.log", "a") as f:
         f.write(line + "\n")
     print(line)
+
+
+def status_line(status):
+    return ", ".join(f"{k} {v}" for k, v in status.items())
 
 
 def cmd_run(sd, session):
@@ -143,12 +155,12 @@ def cmd_run(sd, session):
         if ev.soft:
             soft += ev.soft
             soft_since = soft_since or now
-        settled = soft and (now - soft_since >= cfg["settings"]["settle_s"] or now - t0 >= cap)
-        if ev.events or settled:
+        timed_out = now - t0 >= cap
+        if ev.events or (soft and (now - soft_since >= cfg["settings"]["settle_s"] or timed_out)):
             finish(sd, " | ".join([f"DUE {hhmm(now)}", *ev.events, *soft]))
             return
-        if now - t0 >= cap:
-            parts = [", ".join(f"{k} {v}" for k, v in status.items()), nxt, p.summary()]
+        if timed_out:
+            parts = [status_line(status), nxt, p.summary()]
             finish(sd, " | ".join([f"NOTHING {hhmm(now)}", *filter(None, parts)]))
             return
         time.sleep(max(1, min(cfg["settings"]["poll_s"], cap - (now - t0))))
@@ -158,18 +170,15 @@ def cmd_check(sd, session):
     cfg, now = load_cfg(sd), time.time()
     st = copy.deepcopy(load_state(sd))
     prune(cfg, st)
-    poll(cfg, st, now)  # the first sample only primes CPU readings
-    time.sleep(3)
-    now = time.time()
     ev, status = poll(cfg, st, now)
     cap, p, nxt = decide(cfg, st, session, now)
-    print(f"{hhmm(now)} | " + ", ".join(f"{k} {v}" for k, v in status.items()))
+    print(f"{hhmm(now)} | {status_line(status)}")
     for w in cfg.get("watch", []):
-        g = st["grew"].get(wid(w))
-        age = f", log last grew {span(now - g[1])} ago" if g else ""
-        done = ", done" if st["done"].get(wid(w)) else ""
-        print(f"  {w['name']}{done}{age}")
-    print("  new since last poll: " + ("; ".join(ev.events + ev.soft) or "nothing"))
+        js = st["jobs"].get(wid(w), {})
+        gaps = js.get("gaps") or [0]
+        quiet = f", quiet {span(now - js['act'])} (longest normal gap {span(max(gaps))})" if js.get("act") else ""
+        print(f"  {w['name']}{', done' if js.get('done') else ''}{quiet}")
+    print("  new since the last poll: " + ("; ".join(ev.events + ev.soft) or "nothing"))
     print("  active conditions: " + (", ".join(st["latched"]) or "none"))
     print(f"  {nxt} | {p.summary()} | sleep cap {span(cap)}")
 
@@ -196,9 +205,8 @@ def main(argv=None):
         cmd_run(sd, a.session)
     elif a.command == "check":
         cmd_check(sd, a.session)
-    elif a.command == "plan":
-        cfg, now = load_cfg(sd), time.time()
-        cap, p, nxt = decide(cfg, load_state(sd), a.session, now)
+    else:
+        cap, p, nxt = decide(load_cfg(sd), load_state(sd), a.session, time.time())
         print(f"{nxt} | {p.summary()} | sleep cap {span(cap)}")
 
 

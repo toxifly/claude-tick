@@ -1,5 +1,5 @@
 # claude-tick watch list for one session. Times are local, "YYYY-MM-DD HH:MM".
-# Edit freely while a tick runs: it is re-read on every poll.
+# Edit freely while a tick runs: it is re-read on every poll. Patterns are Python regexes.
 
 # [settings]              # all optional; defaults shown
 # poll_s = 120            # seconds between probes (shell only, no tokens)
@@ -31,6 +31,8 @@ stall_min = 30                      # silence floor; the limit learns from the j
 # activity = "/path/to/logs/*.log"  # glob: newest mtime counts as activity (default: `log` growth)
 tmux = "train"                      # must exist until `done`; its process tree gives the job's CPU use
 # pgrep = "python3"                 # same, by exact process name
+# gpu = "host"                      # count the host's GPU load as this job's even when its
+#                                   #   processes aren't listed on the GPU (containers)
 # inbox = "/path/to/reports"        # new files here wake the session (batched)
 eta = "2026-12-08 04:00"            # expected end: drives the sleep decision and overdue alarm
 
