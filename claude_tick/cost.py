@@ -22,9 +22,11 @@ CACHE_READ = {
     "claude-sonnet-5-5": 0.05,
 }
 DEFAULT_CACHE_READ = 0.1
-# Measured over this machine's transcripts (Dec 2026): the first request after a
-# compaction carries a median of ~80k tokens (system prompt, tools, summary,
-# re-attached files), and the summary itself is a median of ~7k output tokens.
+# Measured over this machine's transcripts (Dec 2026, 1,373 compactions): the first
+# request after a compaction (system prompt, tools, summary, re-attached files)
+# carries a median of 43k tokens below 150k before, 48k at 150-200k, ~80k above;
+# the summary itself is a median of ~7k output tokens.
+POST_COMPACT_BY_SIZE = ((150_000, 43_000), (200_000, 48_000))
 DEFAULT_POST_COMPACT = 80_000
 DEFAULT_SUMMARY_OUT = 7_000
 # A quiet tick wake: ~2k new tokens written at 2x plus ~0.6k output at 5x.
@@ -83,9 +85,17 @@ def read_session(session_id):
     return Session(
         context=context,
         model=model,
-        post_compact=int(statistics.median(post)) if post else DEFAULT_POST_COMPACT,
+        post_compact=post_compact_estimate(context, post),
         summary_out=int(statistics.median(summaries)) if summaries else DEFAULT_SUMMARY_OUT,
     )
+
+
+def post_compact_estimate(context, measured):
+    """Small contexts compact small; the session's own history counts only at full size."""
+    for below, size in POST_COMPACT_BY_SIZE:
+        if context < below:
+            return size
+    return int(statistics.median(measured)) if measured else DEFAULT_POST_COMPACT
 
 
 def idle_compaction_threshold():

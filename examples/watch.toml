@@ -9,6 +9,12 @@
 # overdue_grace_min = 30  # an eta this late without `done` wakes the session
 # unreachable_after = 3   # failed probes in a row before a host counts as down
 # keep_warm_bias = 1.0    # >1 favours keeping warm over compacting
+# stall_min = 30          # default silence floor for every job (0 = off)
+# stall_factor = 2.0      # silence limit = max(stall_min, factor x longest recent gap)
+# stall_max_min = 240     # ...but never above this
+# busy_cores = 0.5        # job process tree above this = working on the CPU
+# idle_cores = 0.1        # live job below this with GPU < 10% = idle
+# job_idle_min = 20       # minutes idle before waking the session
 
 # One block per running job. Only `name` is required; every check is optional.
 [[watch]]
@@ -16,19 +22,25 @@ name = "train"
 # host = "intel-pc"                  # ssh alias; omit for this machine
 log = "/path/to/run.log"            # read incrementally: only new lines are matched
 done = "STAGEDONE"                  # regex: finished (expected end, not an alarm)
-fail = 'STAGEFAILED|exit\[[^]]*\]=[1-9]'   # regex: failure
-stall_min = 30                      # no activity this long = stalled or hung
+fail = "STAGEFAILED"                # regex: failure. Use this project's own failure marker.
+# errors = "..."                    # regex: error lines (default: tracebacks, OOM, CUDA errors,
+#                                   #   segfaults, panics, FATAL); "" turns it off
+# progress = 'cycle \d+'            # regex: progress lines; the latest shows in the status
+# progress_min = 60                 # no new progress line this long = stuck (even if the log grows)
+stall_min = 30                      # silence floor; the limit learns from the job's own gaps
 # activity = "/path/to/logs/*.log"  # glob: newest mtime counts as activity (default: `log` growth)
-tmux = "train"                      # tmux session must exist until `done`
-# pgrep = "python3"                 # process name that must exist until `done`
+tmux = "train"                      # must exist until `done`; its process tree gives the job's CPU use
+# pgrep = "python3"                 # same, by exact process name
 # inbox = "/path/to/reports"        # new files here wake the session (batched)
 eta = "2026-12-08 04:00"            # expected end: drives the sleep decision and overdue alarm
 
-# GPU idle alarm, per host.
+# GPU idle alarm, per host. A GPU counts as idle only while no watched job on that
+# host is busy on the CPU, so CPU phases don't trip it.
 [[gpu]]
 # host = "intel-pc"
 idle_below = 10      # percent utilisation
-idle_min = 15        # minutes below that before waking the session
+idle_min = 15        # minutes idle (and no job busy on the CPU) before waking the session
+idle_max_min = 90    # minutes below idle_below before waking even while a job works on the CPU
 
 # Expected events that are not a log line: each wakes the session once.
 # [[due]]

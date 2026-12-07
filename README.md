@@ -24,8 +24,9 @@ Mythos 5.x):
 - let it go: above the idle-compaction threshold, `read x context + 5 x summary +
   2 x post-compaction context`; below it, `2 x context` for a cold rewrite.
 
-Post-compaction context and summary size come from the session's own
-transcript (defaults 80k and 7k, measured across local transcripts). The
+Post-compaction context depends on size: measured medians of 43k below 150k,
+48k at 150-200k and ~80k above (the session's own history is used above 200k);
+the summary is ~7k output tokens. The
 quiet-wake cost defaults to 7k (`quiet_wake_tokens`). At ~225k context on Opus
 5.5 keeping warm wins below about 9 hours of quiet; on Fable 5.2, about 13.
 

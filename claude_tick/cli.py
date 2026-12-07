@@ -70,23 +70,25 @@ def poll(cfg, st, now):
         by_host[w.get("host", "")].append((i, w))
     gpu_rules = {g.get("host", ""): g for g in cfg.get("gpu", [])}
     for h in gpu_rules:
-        by_host.setdefault(h, [])
+        by_host.setdefault(h, [])  # GPU-only hosts still get probed
     since = st.get("inbox_since", now)
     status = {}
     for host, items in by_host.items():
         offsets = {i: st["offsets"].get(wid(w)) for i, w in items}
-        out = probe.run(host, probe.build_script(items, offsets, host in gpu_rules, since))
+        out = probe.run(host, probe.build_script(items, offsets, True, since))
         ev.host_result(host, out is not None)
         if out is None:
             status[host or "local"] = "unreachable"
             continue
         res = probe.parse(out)
+        gpu = max((u for _, u in res["gpu"]), default=None)
+        busy = []
         for i, w in items:
-            ev.watch(w, res.get(i, {}))
-            status[w["name"]] = "done" if st["done"].get(wid(w)) else "ok"
+            if (ev.watch(w, res.get(i, {}), gpu) or 0) >= cfg["settings"]["busy_cores"]:
+                busy.append(w["name"])
         if host in gpu_rules:
-            ev.gpus(host, gpu_rules[host], res["gpu"])
-            status[f"gpu {host or 'local'}"] = " ".join(f"{u}%" for _, u in res["gpu"]) or "none"
+            ev.gpus(host, gpu_rules[host], res["gpu"], busy)
+    status.update(ev.status)
     st["inbox_since"] = now
     ev.dues(cfg.get("due", []))
     return ev, status
@@ -141,7 +143,7 @@ def cmd_run(sd, session):
         if ev.soft:
             soft += ev.soft
             soft_since = soft_since or now
-        settled = soft and now - soft_since >= cfg["settings"]["settle_s"]
+        settled = soft and (now - soft_since >= cfg["settings"]["settle_s"] or now - t0 >= cap)
         if ev.events or settled:
             finish(sd, " | ".join([f"DUE {hhmm(now)}", *ev.events, *soft]))
             return
@@ -156,6 +158,9 @@ def cmd_check(sd, session):
     cfg, now = load_cfg(sd), time.time()
     st = copy.deepcopy(load_state(sd))
     prune(cfg, st)
+    poll(cfg, st, now)  # the first sample only primes CPU readings
+    time.sleep(3)
+    now = time.time()
     ev, status = poll(cfg, st, now)
     cap, p, nxt = decide(cfg, st, session, now)
     print(f"{hhmm(now)} | " + ", ".join(f"{k} {v}" for k, v in status.items()))

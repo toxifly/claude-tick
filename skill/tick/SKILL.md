@@ -8,7 +8,13 @@ description: Wait on long-running work (training, evaluations, builds, other mac
 `tick` (`~/.local/bin/tick`, repo `~/projects/claude-tick`) is a background waiter for this session. It polls jobs with shell commands (no tokens) and exits with one line, which wakes you:
 
 - `NOTHING …` the keep-warm timer ran out and nothing happened. The line carries a short status.
-- `DUE …` something needs you: a `done` or `fail` line in a log, a tmux session or process gone before `done`, a log silent past `stall_min`, a GPU idle past `idle_min`, an `eta` overdue, a `[[due]]` time reached, new files in an inbox, or a host unreachable.
+- `DUE …` something needs you:
+  - a `done` or `fail` line, or error lines (tracebacks, OOM, CUDA errors, segfaults by default);
+  - a tmux session or process gone before `done`;
+  - a hang: no output past the job's learned limit (the line says whether its CPU/GPU is still busy, "hung?", or idle), or no new `progress` line past `progress_min` while the log keeps growing;
+  - a job alive but idle (process tree near 0 CPU and GPU under 10%);
+  - a GPU idle with no job busy on the CPU, or idle past `idle_max_min` even with one;
+  - an `eta` overdue, a `[[due]]` time reached, new files in an inbox, or a host unreachable.
 
 It also decides how long to sleep. If the next expected event is close, it wakes every 54 minutes to keep the 1-hour prompt cache warm. If the event is far away, it sleeps until then and lets Claude Code's idle compaction shrink the context first. The line ends with that decision and its numbers (`tick plan` prints them).
 
@@ -26,6 +32,7 @@ In one message, run `tick last` (foreground) and `tick run` (background) togethe
 
 - **`NOTHING`**: reply with that line, verbatim, and nothing else. Read no files and run no other checks.
 - **`DUE`**: do the full check on what the line names: `tick check`, the named logs, the run's own status tools. Then act within the authority the user gave you, update the watch file (new job, next stage's `done` marker and `eta`, finished jobs removed), and report the result in plain words.
+  - A suspected hang or error lines: read the log tail and the process state (`py-spy dump`, `top -p`) before deciding. Decide whether the job needs stopping, restarting or changing, and whether the watch needs tuning (a phase that is legitimately silent or CPU-only). Don't just silence the alarm.
 
 The tick only reports a condition once; it re-arms when the condition clears. `tick check` lists conditions that are still active.
 
