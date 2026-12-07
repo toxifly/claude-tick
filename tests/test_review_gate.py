@@ -124,7 +124,9 @@ def test_push_detection():
                  [(f"{Path.home()}/r", False)], "cd $(git rev-parse --show-toplevel) && git push":
                  [("/c", False)], "export REVIEW_GATE=skip; git push": [("/c", True)],
              "cat > ship.sh <<'EOF'\ngit push\nEOF\nchmod +x ship.sh": [],
-             "cd /r && bash <<EOF\ngit push\nEOF": [("/r", False)], "cat <<<push": []}
+             "cd /r && bash <<EOF\ngit push\nEOF": [("/r", False)], "cat <<<push": [],
+             "for r in a b; do git -C /r push; done": [("/r", False)],
+             "if git push; then echo ok; fi": [("/c", False)]}
     for command, want in cases.items():
         got = [(str(d), b) for d, b in rg.pushes(command, "/c")]
         assert got == want, (command, got)

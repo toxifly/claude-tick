@@ -50,6 +50,7 @@ WRAPPERS = {"env": {"-u", "-C", "-S", "--unset", "--chdir"}, "time": {"-f", "-o"
             "ionice": {"-c", "-n", "-p"}, "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"}}
 CHDIR_OPTS = {"env": {"-C", "--chdir"}, "sudo": {"-D", "--chdir"}}
 SHELLS = {"bash", "sh", "zsh", "dash"}
+KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!", "{"}
 SHELL_SCRIPT_OPT = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 GIT_ARG_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
@@ -223,6 +224,9 @@ def unwrap(words):
     while words:
         if ASSIGNMENT.match(words[0]):
             assigned.append(words.pop(0))
+            continue
+        if words[0] in KEYWORDS:
+            words.pop(0)
             continue
         name = os.path.basename(words[0])
         if name not in WRAPPERS:
