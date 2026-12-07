@@ -259,6 +259,19 @@ def test_projection_flags_an_eta_the_pace_cannot_meet():
     assert "at" not in ev.status["j"] and not ev.events, ev.status
 
 
+def test_count_total_sets_the_stop_and_removing_count_drops_the_pace():
+    eta = time.strftime("%Y-%m-%d %H:%M", time.localtime(1_000_000 + 3 * 3600))
+    w = {"name": "j", "count": "x", "eta": eta, "stall_min": 0}
+    for stop, late in ((220, False), (None, True)):  # 60/h: 1h to 220, 14h to 1000
+        st = {}
+        entry = {**w, "count_total": stop} if stop else w
+        for minute, done in ((0, 100), (60, 160)):
+            evaluator(st, minute).job(entry, {"count": [done, 1000]}, None)
+        assert ("late:j" in st["latched"]) == late, (stop, st["latched"])
+    evaluator(st, 61).job({k: v for k, v in w.items() if k != "count"}, {}, None)
+    assert "late:j" not in st["latched"] and "pace" not in next(iter(st["jobs"].values())), st
+
+
 def test_check_reviews_the_watch_file():
     watch()
     out = tick("check")

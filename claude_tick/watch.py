@@ -53,7 +53,7 @@ def pace_text(js):
     s = p.get("samples")
     if not s:
         return ""
-    done = f"{s[-1][1]}/{s[-1][2]}"
+    done = f"{s[-1][1]}/{p.get('total') or s[-1][2]}"
     return f"{done} at {p['per_h']:.0f}/h, done ~{when(p['at'])}" if p.get("at") else done
 
 
@@ -207,7 +207,11 @@ class Evaluator:
     def _projection(self, w, r, js):
         """Finish time from the pace of the done/total count over the last eta_window_h,
         counted from now, so a count that stopped moving pushes it later."""
-        name, c = w["name"], r.get("count")
+        name, c, key = w["name"], r.get("count"), f"late:{w['name']}"
+        if not w.get("count"):
+            js.pop("pace", None)
+            self.latch(key, "", False)
+            return
         pace = js.setdefault("pace", {"samples": []})
         s = pace["samples"]
         if c:
@@ -219,10 +223,11 @@ class Evaluator:
         pace["at"] = pace["per_h"] = None
         if len(s) > 1:
             (t0, d0, _), (t1, d1, total) = s[0], s[-1]
+            total = pace["total"] = w.get("count_total", total)
             if t1 - t0 >= MIN_PACE_S and d1 > d0:
                 rate = (d1 - d0) / (t1 - t0)
                 pace["at"], pace["per_h"] = self.now + max(0, total - d1) / rate, rate * 3600
-        eta, at, key = parse_time(w.get("eta")), pace["at"], f"late:{name}"
+        eta, at = parse_time(w.get("eta")), pace["at"]
         late = False
         if eta and at:
             grace = self.s["overdue_grace_min"] * 60

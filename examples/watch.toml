@@ -32,6 +32,7 @@ progress = ': succeeded$'           # regex: a line printed only when work compl
 # progress_min = 30                 # floor for that limit (default stall_min); it learns from the gaps
 count = '\[campaign\] (\d+)/(\d+) tasks' # regex with (done) and (total): measures the pace and
 #                                   #   projects the finish; an eta it can't meet wakes the session
+# count_total = 346                 # where the job stops, when that isn't the printed total
 stall_min = 30                      # silence floor; the limit learns from the job's own gaps
 # activity = "/path/to/logs/*.log"  # glob: newest mtime counts as activity (default: `log` growth)
 tmux = "train"                      # must exist until `done`; its process tree gives the job's CPU use
