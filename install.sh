@@ -18,9 +18,10 @@ entry = {"matcher": "Bash", "hooks": [{"type": "command", "timeout": 15,
 ours = lambda e: any("review-gate hook" in h.get("command", "") for h in e.get("hooks", []))
 hooks = cfg.setdefault("hooks", {})
 before = json.dumps(hooks)
-pre = hooks.setdefault("PreToolUse", [])
-if not any(ours(e) for e in pre):
-    pre.append(entry)
+for event in ("PreToolUse", "PostToolUse"):  # Post hands the gate's notes to Claude
+    entries = hooks.setdefault(event, [])
+    if not any(ours(e) for e in entries):
+        entries.append(entry)
 if json.dumps(hooks) != before:
     if os.path.exists(path):
         shutil.copy(path, path + ".bak")

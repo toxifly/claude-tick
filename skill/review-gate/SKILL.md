@@ -5,7 +5,7 @@ description: Review the code added since the last review before it is pushed: /s
 
 # review-gate: review before push
 
-A hook blocks Claude's `git push` while the push would carry code that was never reviewed: changes since the newest commit whose message has the line `Review-gate: reviewed`, or, before the first, since what is already on the remote. Docs, generated files and small changes pass without review; small changes to sensitive files (deploy, CI, auth, hooks, permissions, …) pass with a note the gate shows the user directly.
+A hook blocks Claude's `git push` while the push would carry code that was never reviewed: changes since the newest commit whose message has the line `Review-gate: reviewed`, or, before the first, since what is already on the remote. Docs, generated files and small changes pass without review; small changes to sensitive files (deploy, CI, auth, hooks, permissions, …) pass with a note. After a push succeeds, the gate's notes reach you as hook context: tell the user each one in your reply, plainly, not buried in other text.
 
 ## Review
 
@@ -20,7 +20,7 @@ A hook blocks Claude's `git push` while the push would carry code that was never
 
 Say what the review changed that the user may want to know: behaviour changes, bugs fixed, removed or renamed code and interfaces, findings left unfixed and why, and anything that needs their decision. Skip cosmetic edits. One short paragraph or a few bullets.
 
-Push without review (`REVIEW_GATE=skip git push …`) only when the user asked to skip it; the gate then tells the user how much unreviewed code went out.
+Push without review (`REVIEW_GATE=skip git push …`) only when the user asked to skip it; the gate's note then says how much unreviewed code went out, for you to pass on.
 
 ## Tuning
 

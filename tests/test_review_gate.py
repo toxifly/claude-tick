@@ -1,5 +1,6 @@
 """Run: python3 tests/test_review_gate.py  (scratch git repos only, ~2 s)."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -42,11 +43,21 @@ def code(n, tag="x"):
     return "".join(f"{tag}{i} = {i}\n" for i in range(n))
 
 
-def hook(work, command):
-    data = {"cwd": str(work), "hook_event_name": "PreToolUse", "tool_input": {"command": command}}
+def hook(work, command, event="PreToolUse", key="toolu_1"):
+    data = {"cwd": str(work), "hook_event_name": event, "tool_use_id": key,
+            "tool_input": {"command": command}}
     out = subprocess.run([sys.executable, str(ROOT / "review_gate.py"), "hook"],
-                         input=json.dumps(data), capture_output=True, text=True, check=True).stdout
+                         input=json.dumps(data), capture_output=True, text=True, check=True,
+                         env={**os.environ, "XDG_STATE_HOME": str(TMP / "state")}).stdout
     return json.loads(out) if out.strip() else None
+
+
+def context(work, command):
+    """What Claude is told after the push: the Pre hook saves it, the Post hook hands it over."""
+    assert hook(work, command) is None
+    out = hook(work, command, "PostToolUse")
+    assert hook(work, command, "PostToolUse") is None  # handed over once
+    return out and out["hookSpecificOutput"]["additionalContext"]
 
 
 def test_decisions_by_size_kind_and_sensitivity():
@@ -133,14 +144,15 @@ def test_push_detection():
         assert got == want, (command, got)
 
 
-def test_hook_denies_unreviewed_pushes_and_shows_notes_to_the_user():
+def test_hook_denies_unreviewed_pushes_and_hands_notes_to_claude_after_the_push():
     w = repo("hook")
     commit(w, "app.py", code(40))
     out = hook(w, "git push")["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny" and "review-gate skill" in out["permissionDecisionReason"]
-    out = hook(w, "REVIEW_GATE=skip git push")
-    assert "without review on request" in out["systemMessage"] and "hookSpecificOutput" not in out
-    assert hook(w, "ls") is None and hook(TMP, "git push") is None  # not a push; not a repo
+    assert "without review on request" in context(w, "REVIEW_GATE=skip git push")
+    assert context(w, "ls") is None and context(TMP, "git push") is None  # not a push; not a repo
+    out = hook(w, "REVIEW_GATE=skip git push", key="")
+    assert "without review on request" in out["systemMessage"]  # no id to hand it over by
 
 
 def test_every_reviewed_branch_is_excluded_after_a_merge():
@@ -193,8 +205,7 @@ def test_an_unusable_config_keeps_the_defaults_and_says_so():
     commit(w, ".review-gate.toml", "min_lines = [\n")
     out = hook(w, "git push")
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
-    out = hook(w, "REVIEW_GATE=skip git push")
-    assert "unreadable" in out["systemMessage"], out
+    assert "unreadable" in context(w, "REVIEW_GATE=skip git push")
 
 
 if __name__ == "__main__":

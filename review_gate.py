@@ -24,6 +24,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 try:
@@ -41,6 +42,7 @@ DEFAULTS = {
 }
 TRAILER = "Review-gate: reviewed"
 BYPASS = "REVIEW_GATE=skip"
+NOTES = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "review-gate"
 SEPARATOR_CHARS = set(";&|()\n")
 # wrapper -> its options that take a value
 WRAPPERS = {"env": {"-u", "-C", "-S", "--unset", "--chdir"}, "time": {"-f", "-o"},
@@ -162,7 +164,7 @@ def decide(p, bypass=False):
             return "skip", ""
         return "note", (f"review-gate: review skipped ({n} changed code lines, under "
                         f"{p['min_lines']}), but they touch {', '.join(p['sensitive'][:5])}. "
-                        f"Ask Claude for a review if the change is risky.")
+                        f"A review can still be asked for if the change is risky.")
     return "review", (f"review-gate: this push carries {n} changed code lines in {k} commits "
                       f"since {p['since']} ({p['range']}), unreviewed. Run the review-gate skill, "
                       f"then push again. If the user asked to push without review, prefix the "
@@ -263,15 +265,41 @@ def inline_heredocs(command):
 
 
 def hook():
-    """Deny an unreviewed push (the reason goes to Claude); show notes to the user. The gate's
-    own failures never block a command."""
+    """PreToolUse: deny an unreviewed push (the reason goes to Claude), or save its notes.
+    PostToolUse: give the saved notes to Claude to tell the user, so a push that fails says
+    nothing (PreToolUse context reaches Claude only with an allow, which would skip the
+    permission check). The gate's own failures never block a command."""
+    data = json.load(sys.stdin)
+    event, key = data.get("hook_event_name"), str(data.get("tool_use_id") or "")
+    saved = NOTES / f"{key}.txt" if re.fullmatch(r"[\w-]+", key) else None
+    if event == "PostToolUse":
+        if saved and saved.exists():
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext":
+                  f"Pass this on to the user in your reply: {saved.read_text()}"}}))
+            saved.unlink()
+        return
+    deny, notes = check(data)
+    if deny:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "permissionDecision": "deny",
+                                                 "permissionDecisionReason": deny}}))
+    elif notes and saved:
+        NOTES.mkdir(parents=True, exist_ok=True)
+        for old in NOTES.glob("*.txt"):
+            if time.time() - old.stat().st_mtime > 86400:  # its push failed
+                old.unlink(missing_ok=True)
+        saved.write_text(" ".join(notes))
+    elif notes:
+        print(json.dumps({"systemMessage": " ".join(notes)}))
+
+
+def check(data):
+    """(deny reason or None, notes) for the pushes in a Bash command."""
     try:
-        data = json.load(sys.stdin)
         command = data.get("tool_input", {}).get("command", "")
         found = pushes(command, data.get("cwd") or os.getcwd()) if "push" in command else []
     except Exception as e:
-        print(json.dumps({"systemMessage": f"review-gate failed, push not checked: {e!r}"}))
-        return
+        return None, [f"review-gate failed, push not checked: {e!r}."]
     notes = []
     for repo, bypass in dict.fromkeys(found):
         try:
@@ -285,14 +313,10 @@ def hook():
             notes.append(f"review-gate: {p['warning']}.")
         kind, msg = decide(p, bypass)
         if kind == "review":
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                     "permissionDecision": "deny",
-                                                     "permissionDecisionReason": msg}}))
-            return
+            return msg, notes
         if kind == "note":
             notes.append(msg)
-    if notes:
-        print(json.dumps({"systemMessage": " ".join(notes)}))
+    return None, notes
 
 
 def show(repo):

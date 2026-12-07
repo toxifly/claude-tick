@@ -34,8 +34,8 @@ the summary is ~7k output tokens. The quiet-wake cost defaults to 7k (`quiet_wak
 A second tool in this repo: a `PreToolUse` hook that holds Claude's `git push` until the
 code added since the last review has been through `/simplify` and `/code-review --fix`
 (skill `skill/review-gate/SKILL.md`). Docs, generated files and small changes pass; small
-changes to sensitive files (deploy, CI, auth, hooks, …) pass with a note shown to the
-user. A review is recorded as the commit-message trailer `Review-gate: reviewed`, so
+changes to sensitive files (deploy, CI, auth, hooks, …) pass with a note that a
+`PostToolUse` hook hands to Claude to tell the user. A review is recorded as the commit-message trailer `Review-gate: reviewed`, so
 it travels with the branch. `install.sh` registers the hook in `~/.claude/settings.json`;
 per-repo tuning goes in `.review-gate.toml` (see the docstring of `review_gate.py`).
 It reads the command Claude runs (through `cd`, wrappers, `bash -c` and heredocs) but not
