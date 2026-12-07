@@ -17,6 +17,7 @@ Per-repo overrides: `.review-gate.toml` at the repo root (min_lines, skip, sensi
 lists add to the defaults). Globs match the path with a leading "/", and `*` crosses
 directories, e.g. "*/crates/ffi*".
 """
+import contextlib
 import fnmatch
 import json
 import os
@@ -269,8 +270,12 @@ def hook():
     PostToolUse: give the saved notes to Claude to tell the user, so a push that fails says
     nothing (PreToolUse context reaches Claude only with an allow, which would skip the
     permission check). The gate's own failures never block a command."""
-    data = json.load(sys.stdin)
-    event, key = data.get("hook_event_name"), str(data.get("tool_use_id") or "")
+    try:
+        data = json.load(sys.stdin)
+        event, key = data.get("hook_event_name"), str(data.get("tool_use_id") or "")
+    except Exception as e:
+        print(json.dumps({"systemMessage": f"review-gate failed, push not checked: {e!r}"}))
+        return
     saved = NOTES / f"{key}.txt" if re.fullmatch(r"[\w-]+", key) else None
     if event == "PostToolUse":
         if saved and saved.exists():
@@ -283,14 +288,22 @@ def hook():
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                                  "permissionDecision": "deny",
                                                  "permissionDecisionReason": deny}}))
-    elif notes and saved:
+    elif notes and not (saved and save_note(saved, " ".join(notes))):
+        print(json.dumps({"systemMessage": " ".join(notes)}))
+
+
+def save_note(path, text):
+    """Keep a note for the PostToolUse hook; False if it can't be kept."""
+    try:
         NOTES.mkdir(parents=True, exist_ok=True)
         for old in NOTES.glob("*.txt"):
-            if time.time() - old.stat().st_mtime > 86400:  # its push failed
-                old.unlink(missing_ok=True)
-        saved.write_text(" ".join(notes))
-    elif notes:
-        print(json.dumps({"systemMessage": " ".join(notes)}))
+            with contextlib.suppress(FileNotFoundError):  # another session's hook took it
+                if time.time() - old.stat().st_mtime > 86400:  # its push failed
+                    old.unlink()
+        path.write_text(text)
+        return True
+    except OSError:
+        return False
 
 
 def check(data):

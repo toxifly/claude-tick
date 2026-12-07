@@ -153,6 +153,9 @@ def test_hook_denies_unreviewed_pushes_and_hands_notes_to_claude_after_the_push(
     assert context(w, "ls") is None and context(TMP, "git push") is None  # not a push; not a repo
     out = hook(w, "REVIEW_GATE=skip git push", key="")
     assert "without review on request" in out["systemMessage"]  # no id to hand it over by
+    out = subprocess.run([sys.executable, str(ROOT / "review_gate.py"), "hook"], input="nonsense",
+                         capture_output=True, text=True)
+    assert out.returncode == 0 and "review-gate failed" in out.stdout, out
 
 
 def test_every_reviewed_branch_is_excluded_after_a_merge():
