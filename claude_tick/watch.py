@@ -18,12 +18,15 @@ DEFAULTS = {
     "busy_cores": 0.5,
     "idle_cores": 0.1,
     "job_idle_min": 20,
+    "eta_window_h": 3,
 }
 DEFAULT_ERRORS = (r"Traceback \(most recent call last\)|out of memory|CUDA error|"
                   r"Segmentation fault|core dumped|panicked at|FATAL")
 GAPS_KEPT = 30
 BUSY_GPU = 10
-RUNNING_ONLY = ("stalled", "idle", "noprogress", "overdue")
+RUNNING_ONLY = ("stalled", "idle", "noprogress", "overdue", "late")
+MIN_PACE_S = 2400
+LATE_MARGIN = 0.15
 
 
 def parse_time(s):
@@ -39,6 +42,21 @@ def span(s):
     return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{s // 60}m"
 
 
+def when(t):
+    """HH:MM, with the date when it isn't within the next 20 hours."""
+    fmt = "%H:%M" if abs(t - time.time()) < 20 * 3600 else "%m-%d %H:%M"
+    return datetime.fromtimestamp(t).strftime(fmt)
+
+
+def pace_text(js):
+    p = js.get("pace", {})
+    s = p.get("samples")
+    if not s:
+        return ""
+    done = f"{s[-1][1]}/{s[-1][2]}"
+    return f"{done} at {p['per_h']:.0f}/h, done ~{when(p['at'])}" if p.get("at") else done
+
+
 def wid(w):
     """Per-job state resets when the job's name, log or done marker changes."""
     return f"{w['name']}|{w.get('log', '')}|{w.get('done', '')}"
@@ -47,7 +65,8 @@ def wid(w):
 def patterns(w):
     """Python regexes in priority order: a line counts for the first kind it matches."""
     pats = {"fail": w.get("fail"), "done": w.get("done"),
-            "errors": w.get("errors", DEFAULT_ERRORS), "progress": w.get("progress")}
+            "errors": w.get("errors", DEFAULT_ERRORS), "progress": w.get("progress"),
+            "count": w.get("count")}
     return {k: v for k, v in pats.items() if v}
 
 
@@ -90,9 +109,9 @@ class Evaluator:
         name = w["name"]
         js = self.st["jobs"].setdefault(wid(w), {})
         self._lines(w, r, js)
-        if "size" in r:
-            self.latch(f"missing:{name}", f"{name}: log missing", r["size"] < 0)
-            js["off"] = r.get("off", js.get("off"))
+        if "files" in r:
+            self.latch(f"missing:{name}", f"{name}: no log matches {w.get('log')}", "missing" in r)
+            js["offs"] = r["files"]
         finished = js.get("done", False)
         for kind, up in r.get("alive", {}).items():
             self.latch(f"{kind}:{name}", f"{name}: {kind} {w[kind]} gone", not up and not finished)
@@ -108,6 +127,7 @@ class Evaluator:
             busy = (cores or 0) >= self.s["busy_cores"] or (gpu or 0) >= BUSY_GPU
             self._silence(w, r, js, load, busy)
             self._progress(w, js)
+            self._projection(w, r, js)
             alive = r.get("alive", {})
             idle = bool(alive) and all(alive.values()) and cores is not None \
                 and cores < self.s["idle_cores"] and (gpu or 0) < BUSY_GPU
@@ -120,7 +140,7 @@ class Evaluator:
             self.soft.append(f"{name} new: {' '.join(r['new'][:6])}")
         prog = js.get("prog")
         self.status[name] = " ".join(filter(None, [
-            "done" if finished else "ok", load, prog[0][-40:].strip() if prog else ""]))
+            "done" if finished else "ok", load, pace_text(js), prog[0][-40:].strip() if prog else ""]))
         return cores
 
     def _lines(self, w, r, js):
@@ -139,37 +159,77 @@ class Evaluator:
         if r.get("skipped"):
             self.soft.append(f"{name}: skipped {r['skipped'] >> 20} MB of log unread")
 
+    def learned(self, js, key, last, floor_min):
+        """How long since `last`, and the alarm limit: max(floor, stall_factor x the longest
+        normal gap), capped. A gap past the limit counts as a hang and is not learned, unless
+        the next gap is long too (a slow cadence, which then wakes the session twice, not
+        forever). Gaps spanning time when no tick was polling are not learned."""
+        g = js.setdefault(key, {})
+        gaps = g.setdefault("gaps", [])
+        limit = min(max(floor_min * 60, self.s["stall_factor"] * max(gaps, default=0)),
+                    self.s["stall_max_min"] * 60)
+        prev = g.get("last")
+        if prev is not None and last > prev and self.now - g.get("seen", 0) <= 3 * self.s["poll_s"]:
+            gap, long = last - prev, last - prev >= limit
+            if not long or g.get("long"):
+                g["gaps"] = (gaps + [gap])[-GAPS_KEPT:]
+                long = False
+            g["long"] = long
+        g["last"] = max(last, prev or 0)
+        g["seen"] = self.now
+        return self.now - g["last"], limit
+
     def _silence(self, w, r, js, load, busy):
-        """The limit learns from the job's normal gaps between writes. Gaps that set off the
-        alarm, or that span time when no tick was polling, are not learned."""
         name = w["name"]
-        last = max(r.get("mtime", 0) if r.get("size", -1) >= 0 else 0, r.get("act", 0))
+        last = max(r.get("mtime", 0), r.get("act", 0))
         floor = w.get("stall_min", self.s["stall_min"])
         if not last or not floor:
             return
-        gaps = js.setdefault("gaps", [])
-        limit = min(max(floor * 60, self.s["stall_factor"] * max(gaps, default=0)),
-                    self.s["stall_max_min"] * 60)
-        prev, seen = js.get("act"), js.get("seen", 0)
-        if prev is not None and last > prev:
-            if last - prev < limit and self.now - seen <= 3 * self.s["poll_s"]:
-                js["gaps"] = (gaps + [last - prev])[-GAPS_KEPT:]
-        js["act"] = max(last, prev or 0)
-        js["seen"] = self.now
-        quiet = self.now - js["act"]
+        quiet, limit = self.learned(js, "silence", last, floor)
         verdict = " ".join(filter(None, [load, "still busy: hung?" if busy else "and idle"]))
         self.latch(f"stalled:{name}",
                    f"{name}: no output {span(quiet)} (limit {span(limit)}), {verdict}",
                    quiet >= limit)
 
     def _progress(self, w, js):
-        name, need = w["name"], w.get("progress_min")
-        if not (w.get("progress") and need):
+        """Progress lines mark finished work, so a heartbeat line can't hide a hang."""
+        name = w["name"]
+        floor = w["progress_min"] if "progress_min" in w else \
+            w.get("stall_min") or self.s["stall_min"]
+        if not (w.get("progress") and floor):
             return
         prog = js.setdefault("prog", ["", self.now])
+        quiet, limit = self.learned(js, "progress", prog[1], floor)
         self.latch(f"noprogress:{name}",
-                   f"{name}: no progress {span(self.now - prog[1])} (last: {prog[0][:80] or 'none yet'})",
-                   self.now - prog[1] >= need * 60)
+                   f"{name}: no progress {span(quiet)} (limit {span(limit)}, "
+                   f"last: {prog[0][:80] or 'none yet'})", quiet >= limit)
+
+    def _projection(self, w, r, js):
+        """Finish time from the pace of the done/total count over the last eta_window_h,
+        counted from now, so a count that stopped moving pushes it later."""
+        name, c = w["name"], r.get("count")
+        pace = js.setdefault("pace", {"samples": []})
+        s = pace["samples"]
+        if c:
+            if s and c[0] < s[-1][1]:
+                s.clear()
+            s.append([self.now, c[0], c[1]])
+            while len(s) > 2 and s[1][0] <= self.now - self.s["eta_window_h"] * 3600:
+                s.pop(0)
+        pace["at"] = pace["per_h"] = None
+        if len(s) > 1:
+            (t0, d0, _), (t1, d1, total) = s[0], s[-1]
+            if t1 - t0 >= MIN_PACE_S and d1 > d0:
+                rate = (d1 - d0) / (t1 - t0)
+                pace["at"], pace["per_h"] = self.now + max(0, total - d1) / rate, rate * 3600
+        eta, at, key = parse_time(w.get("eta")), pace["at"], f"late:{name}"
+        late = False
+        if eta and at:
+            grace = self.s["overdue_grace_min"] * 60
+            margin = grace if key in self.st["latched"] else max(grace, LATE_MARGIN * (at - self.now))
+            late = at > eta + margin
+        self.latch(key, f"{name}: projected to finish {when(at) if at else '?'}, after eta "
+                        f"{w.get('eta')} ({pace_text(js)}): re-estimate", late)
 
     def gpus(self, host, rule, utils, busy_jobs):
         """A GPU is idle when below idle_below while no job on the host is busy on the CPU;
@@ -191,10 +251,18 @@ class Evaluator:
                 self.st["fired"][key] = self.now
                 self.events.append(f"due {d['at'][-5:]}: {d['what']}")
 
+    def projected(self, w):
+        return self.st["jobs"].get(wid(w), {}).get("pace", {}).get("at")
+
     def next_expected(self):
         times = [(parse_time(d["at"]), d["what"]) for d in self.cfg.get("due", [])
                  if f"{d['at']}|{d['what']}" not in self.st["fired"]]
-        times += [(parse_time(w.get("eta")), f"{w['name']} eta") for w in self.cfg.get("watch", [])
-                  if w.get("eta") and not self.st["jobs"].get(wid(w), {}).get("done")]
+        for w in self.cfg.get("watch", []):
+            if self.st["jobs"].get(wid(w), {}).get("done"):
+                continue
+            if w.get("eta"):
+                times.append((parse_time(w["eta"]), f"{w['name']} eta"))
+            elif self.projected(w):
+                times.append((self.projected(w), f"{w['name']} projected"))
         future = sorted((t, what) for t, what in times if t and t > self.now)
         return future[0] if future else (None, None)

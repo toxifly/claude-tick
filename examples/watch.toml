@@ -15,18 +15,23 @@
 # busy_cores = 0.5        # job process tree above this = working on the CPU
 # idle_cores = 0.1        # live job below this with GPU < 10% = idle
 # job_idle_min = 20       # minutes idle before waking the session
+# eta_window_h = 3        # the projected finish uses the pace over this many hours
 
 # One block per running job. Only `name` is required; every check is optional.
 [[watch]]
 name = "train"
-# host = "intel-pc"                  # ssh alias; omit for this machine
-log = "/path/to/run.log"            # read incrementally: only new lines are matched
+# host = "gpu-box"                   # ssh alias; omit for this machine
+log = "/path/to/logs/*.log"         # file or glob, read incrementally: only new lines match.
+#                                   #   Cover every stage's file; new files are read in full.
 done = "STAGEDONE"                  # regex: finished (expected end, not an alarm)
 fail = "STAGEFAILED"                # regex: failure. Use this project's own failure marker.
 # errors = "..."                    # regex: error lines (default: tracebacks, OOM, CUDA errors,
 #                                   #   segfaults, panics, FATAL); "" turns it off
-# progress = 'cycle \d+'            # regex: progress lines; the latest shows in the status
-# progress_min = 60                 # no new progress line this long = stuck (even if the log grows)
+progress = ': succeeded$'           # regex: a line printed only when work completes, never a
+#                                   #   heartbeat. Too long without one = stuck, even if the log grows.
+# progress_min = 30                 # floor for that limit (default stall_min); it learns from the gaps
+count = '\[campaign\] (\d+)/(\d+) tasks' # regex with (done) and (total): measures the pace and
+#                                   #   projects the finish; an eta it can't meet wakes the session
 stall_min = 30                      # silence floor; the limit learns from the job's own gaps
 # activity = "/path/to/logs/*.log"  # glob: newest mtime counts as activity (default: `log` growth)
 tmux = "train"                      # must exist until `done`; its process tree gives the job's CPU use
@@ -34,12 +39,14 @@ tmux = "train"                      # must exist until `done`; its process tree 
 # gpu = "host"                      # count the host's GPU load as this job's even when its
 #                                   #   processes aren't listed on the GPU (containers)
 # inbox = "/path/to/reports"        # new files here wake the session (batched)
-eta = "2026-12-08 04:00"            # expected end: drives the sleep decision and overdue alarm
+eta = "2026-12-08 04:00"            # expected end, from measured pace (never a guess): drives the
+#                                   #   sleep decision and the overdue alarm. Omit until known.
+# skip_checks = ["count"]           # `tick check` warnings that don't apply; say why in a comment
 
 # GPU idle alarm, per host. A GPU counts as idle only while no watched job on that
 # host is busy on the CPU, so CPU phases don't trip it.
 [[gpu]]
-# host = "intel-pc"
+# host = "gpu-box"
 idle_below = 10      # percent utilisation
 idle_min = 15        # minutes idle (and no job busy on the CPU) before waking the session
 idle_max_min = 90    # minutes below idle_below before waking even while a job works on the CPU

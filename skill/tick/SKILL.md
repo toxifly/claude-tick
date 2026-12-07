@@ -11,18 +11,37 @@ description: Wait on long-running work (training, evaluations, builds, other mac
 - `DUE …` something needs you:
   - a `done` or `fail` line, or error lines (tracebacks, OOM, CUDA errors, segfaults by default);
   - a tmux session or process gone before `done`;
-  - a hang: no output past the job's learned limit (the line says whether its CPU/GPU is still busy, "hung?", or idle), or no new `progress` line past `progress_min` while the log keeps growing;
+  - a hang: no output past the job's learned limit (the line says whether its CPU/GPU is still busy, "hung?", or idle), or no `progress` line past its learned limit while the log keeps growing;
   - a job alive but idle (process tree near 0 CPU and GPU under 10%);
   - a GPU idle with no job busy on the CPU, or idle past `idle_max_min` even with one;
-  - an `eta` overdue, a `[[due]]` time reached, new files in an inbox, or a host unreachable.
+  - an `eta` the measured pace can't meet ("projected to finish … after eta"), an `eta` overdue, a `[[due]]` time reached, new files in an inbox, or a host unreachable.
 
 It also decides how long to sleep. If the next expected event is close, it wakes every 54 minutes to keep the 1-hour prompt cache warm. If the event is far away, it sleeps until then and lets Claude Code's idle compaction shrink the context first. The line ends with that decision and its numbers (`tick plan` prints them).
+
+## Jobs
+
+Run each long job in its own tmux session named after the job, on whichever machine runs it. Not in a separate Claude session, and not in a subagent waiting on it: a tmux job can be watched by anyone (`tmux attach`), its process tree gives the tick its CPU load, and only one session, the one that owns the work, runs a tick.
 
 ## Start
 
 1. `tick init` prints this session's watch file path (state lives in `~/.local/state/claude-tick/<session>/`). Edit it: one `[[watch]]` per job, `[[gpu]]` per machine whose GPU must stay busy, `[[due]]` for expected events that aren't a log line. The file's comments document every field.
-2. `tick check` probes once and prints everything, without consuming events. Use it to confirm the watch file before relying on it.
+2. Review each job with `tick check`; it probes once without consuming events and prints a warning for every weak spot. Fix each one, or list it in the job's `skip_checks` with a comment saying why it doesn't apply. Read the job's log before choosing patterns:
+   - `log`: a glob covering every file the job writes across its stages, not only the driver's log.
+   - `progress`: a line printed only when work completes (a task or step finished). Never a heartbeat, elapsed or status line repeated on a timer: those keep the log growing through a hang.
+   - `count`: the job's done/total line, two groups. The tick measures the pace from it and projects the finish.
+   - `tmux` or `pgrep`, so a crash or an idle process shows.
+   - `eta`: see below.
 3. Start the tick with the Bash tool, `run_in_background: true`: `tick run`.
+
+## ETAs
+
+The `eta` decides how long the session sleeps and when a job counts as late, so it must come from measurement, never a guess:
+
+- From the tick's projection (`done ~HH:MM` in `tick check`, after 40 minutes of watching), the pace over the last `eta_window_h`.
+- For work the count doesn't cover (later stages, a readout), add the measured times of the same steps in an earlier run.
+- With neither, give no `eta`, say it is unknown, and set one once the projection appears.
+
+When you report an ETA, give its basis: "~17:50: 61 tasks/h over the last 3 h, 1,076 left". On a "projected to finish after eta" wake, re-measure, update the `eta`, and tell the user what the new time changes.
 
 Don't also run `/loop` or `ScheduleWakeup` for the same jobs; stop them when switching to tick (`ScheduleWakeup` with `stop: true`).
 

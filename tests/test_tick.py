@@ -163,7 +163,7 @@ def test_silence_limit_learns_normal_gaps_but_not_hangs():
     assert ev.events and "limit 50m" in ev.events[0], ev.events
     ev = evaluator(st, 25 + 53)  # the hang ends: its gap must not raise the limit
     ev.job(w, {"act": t0 + 77 * 60}, None)
-    assert max(st["jobs"][next(iter(st["jobs"]))]["gaps"]) == 25 * 60
+    assert max(st["jobs"][next(iter(st["jobs"]))]["silence"]["gaps"]) == 25 * 60
 
 
 def test_plan_prefers_compaction_only_for_long_waits():
@@ -176,6 +176,97 @@ def test_plan_prefers_compaction_only_for_long_waits():
     assert cost.plan(small, 16 * 3600, 3240, idle_threshold=100_000).cold_kind == "cold"
     fable = cost.Session(context=200_000, model="claude-fable-5-2", post_compact=80_000, summary_out=7_000)
     assert cost.plan(fable, 12 * 3600, 3240).keep_warm
+
+
+def test_log_glob_reads_new_stage_files_from_the_start():
+    d = TMP / "stages"
+    d.mkdir()
+    (d / "a.log").write_text("STAGEFAILED long ago\n")
+    watch(log=f"{d}/*.log")
+    assert tick("run").startswith("NOTHING")
+    subprocess.Popen(["bash", "-c", f"sleep 1.5; printf 'begin\\nexit[b]=2\\n' > {d}/b.log"])
+    out = tick("run")
+    assert "job FAIL: exit[b]=2" in out and "long ago" not in out, out
+
+
+def test_progress_limit_learns_and_a_heartbeat_cannot_hide_a_hang():
+    w = {"name": "j", "log": "/x", "progress": "done$", "stall_min": 30}
+    st, t0 = {}, 1_000_000
+    for minute in range(0, 61, 2):  # a task finishes every 10 minutes; the log grows every poll
+        r = {"act": t0 + minute * 60, "progress": "task done" if minute % 10 == 0 else None}
+        ev = evaluator(st, minute)
+        ev.job(w, r, None)
+        assert not ev.events, (minute, ev.events)
+    for minute in range(62, 200, 2):  # heartbeat continues, no task finishes
+        ev = evaluator(st, minute)
+        ev.job(w, {"act": t0 + minute * 60}, None)
+        if ev.events:
+            break
+    assert "no progress" in ev.events[0] and "limit 30m" in ev.events[0], ev.events
+    assert minute == 90, minute
+
+
+def test_a_slow_cadence_is_learned_after_its_second_long_gap():
+    w = {"name": "j", "log": "/x", "progress": "done$", "stall_min": 30}
+    st, wakes = {}, []
+    for minute in range(0, 400, 2):  # a task finishes every 46 minutes, past the 30-min floor
+        ev = evaluator(st, minute)
+        ev.job(w, {"act": 1_000_000 + minute * 60, "progress": "t done" if minute % 46 == 0 else None}, None)
+        wakes += [minute] * bool(ev.events)
+    assert wakes == [30, 76], wakes
+
+
+def test_count_and_progress_on_one_line_and_bad_groups_stay_local():
+    from claude_tick import remote
+    log = TMP / "both.log"
+    log.write_text("")
+    pats = {"fail": "FAIL", "progress": "done$", "count": r"(\d+)?/(\d+)"}
+    first = remote.scan_logs(str(log), None, pats)
+    log.write_text("task 12/100 done\ntask /100 done\nFAIL 3/100 done\n")
+    r = remote.scan_logs(str(log), first["files"], pats)
+    assert r["count"] == [3, 100] and r["progress"] == "FAIL 3/100 done" and r["fail"], r
+
+
+def test_rotated_logs_keep_their_place_and_late_files_are_new():
+    from claude_tick import remote
+    d = TMP / "rot"
+    d.mkdir()
+    pats = {"fail": "FAIL"}
+    r = remote.scan_logs(f"{d}/run.log*", None, pats)  # nothing yet: whatever appears is new
+    assert r.get("missing") and r["files"] == {}, r
+    (d / "run.log").write_text("FAIL early\n")
+    r = remote.scan_logs(f"{d}/run.log*", r["files"], pats)
+    assert r["fail"] == ["FAIL early"], r
+    (d / "run.log").rename(d / "run.log.1")
+    (d / "run.log").write_text("ok\n")
+    r = remote.scan_logs(f"{d}/run.log*", r["files"], pats)
+    assert r["fail"] == [], r
+
+
+def test_projection_flags_an_eta_the_pace_cannot_meet():
+    eta = time.strftime("%Y-%m-%d %H:%M", time.localtime(1_000_000 + 3 * 3600))
+    w = {"name": "j", "count": "x", "eta": eta, "stall_min": 0}
+    st, events = {}, []
+    for minute, done in ((0, 100), (10, 110), (30, 130), (60, 160)):  # 60/h: 14h left
+        ev = evaluator(st, minute)
+        ev.job(w, {"count": [done, 1000]}, None)
+        events.append((minute, ev.events))
+    assert [m for m, e in events if e] == [60], events  # needs 40 min of pace, then once
+    assert "projected to finish" in events[3][1][0] and "60/h" in events[3][1][0], events
+    assert "1000" in ev.status["j"] and "60/h" in ev.status["j"], ev.status
+    ev = evaluator(st, 62)
+    ev.job(w, {"count": [5, 900]}, None)  # a new stage resets the pace
+    assert "at" not in ev.status["j"] and not ev.events, ev.status
+
+
+def test_check_reviews_the_watch_file():
+    watch()
+    out = tick("check")
+    for gap in ("no `progress`", "no `count`", "no `tmux` or `pgrep`"):
+        assert gap in out, out
+    watch('skip_checks = ["count", "process"]')
+    out = tick("check")
+    assert "no `progress`" in out and "no `count`" not in out and "pgrep" not in out, out
 
 
 if __name__ == "__main__":

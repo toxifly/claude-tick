@@ -1,17 +1,22 @@
 """Runs on the watched host (sent over ssh as source, stdlib only): one JSON line out.
 
 Input (appended by probe.py as `main(<spec>)`):
-  {"since": epoch, "sample_s": 2, "jobs": {id: {"log", "off", "pats": {kind: regex},
-   "activity", "tmux", "pgrep", "inbox"}}}
+  {"since": epoch, "sample_s": 2, "jobs": {id: {"log": glob, "offs": {file id: offset} or null,
+   "pats": {kind: regex}, "activity", "tmux", "pgrep", "inbox"}}}
+`offs` null means the first poll: every file is a baseline (only the newest one's tail is read,
+for the current progress and count). Later, files not in `offs` are new and read in full.
 """
 import glob
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 
 MAX_SCAN = 64 << 20
+MAX_FILES = 200
+SEED_TAIL = 1 << 20
 KEEP = {"fail": 20, "done": 5, "errors": 3}
 
 
@@ -29,43 +34,88 @@ def mtime(path):
         return 0
 
 
-def scan(path, off, pats):
-    """Match only complete lines after `off`; return the hits and the new offset."""
-    try:
-        size, mtime = os.path.getsize(path), os.path.getmtime(path)
-    except OSError:
-        return {"size": -1}
-    out = {"size": size, "mtime": mtime, "off": size}
-    if off is None:
-        return out
-    try:
-        rx = {k: re.compile(p) for k, p in pats.items() if p}
-    except re.error as e:
-        return {**out, "off": off, "bad": str(e)}
-    off = 0 if size < off else off
-    if size - off > MAX_SCAN:
-        off, out["skipped"] = size - MAX_SCAN, size - MAX_SCAN - off
-    hits = {k: [] for k in KEEP}
-    hits.update(nerrors=0, progress=None)
-    pos = off
+def compile_pats(pats):
+    rx = {k: re.compile(p) for k, p in pats.items() if p}
+    if "count" in rx and rx["count"].groups < 2:
+        raise re.error("count needs two groups: (done) and (total)")
+    return rx
+
+
+def match(line, rx, hits):
+    """fail, done and errors are exclusive (the first that matches); progress and count
+    are read from every line."""
+    for kind in KEEP:
+        if kind in rx and rx[kind].search(line):
+            hits["nerrors"] += kind == "errors"
+            if len(hits[kind]) < KEEP[kind]:
+                hits[kind].append(line)
+            break
+    if "progress" in rx and rx["progress"].search(line):
+        hits["progress"] = line
+    m = rx["count"].search(line) if "count" in rx else None
+    if m:
+        try:
+            hits["count"] = [int(m.group(1)), int(m.group(2))]
+        except (TypeError, ValueError):
+            pass
+
+
+def read(path, off, rx, hits):
+    """Match complete lines after `off`; return the offset after the last one."""
     with open(path, "rb") as f:
         f.seek(off)
         for raw in f:
             if not raw.endswith(b"\n"):
                 break
-            pos += len(raw)
-            line = raw.decode(errors="replace").rstrip()
-            for kind, r in rx.items():
-                if not r.search(line):
-                    continue
-                if kind == "progress":
-                    hits["progress"] = line
-                elif kind == "errors":
-                    hits["nerrors"] += 1
-                if kind in KEEP and len(hits[kind]) < KEEP[kind]:
-                    hits[kind].append(line)
-                break
-    return {**out, "off": pos, **hits}
+            off += len(raw)
+            match(raw.decode(errors="replace").rstrip(), rx, hits)
+    return off
+
+
+def scan_logs(pattern, offs, pats):
+    """Offsets are keyed by file identity (device:inode), so a rotated file keeps its place
+    and a new file at an old path is read from the start. Files are read oldest first, so
+    the newest progress and count win; the newest get the read budget."""
+    files = []
+    for p in glob.glob(pattern, recursive=True):
+        try:
+            s = os.stat(p)
+        except OSError:
+            continue
+        if stat.S_ISREG(s.st_mode):
+            files.append((s.st_mtime, p, f"{s.st_dev}:{s.st_ino}", s.st_size))
+    files = sorted(files)[-MAX_FILES:]
+    if not files:
+        return {"missing": True, "files": offs or {}}
+    out = {"mtime": files[-1][0], "files": {}}
+    try:
+        rx = compile_pats(pats)
+    except re.error as e:
+        return {**out, "files": offs, "bad": str(e)}
+    hits = {k: [] for k in KEEP}
+    hits.update(nerrors=0, progress=None, count=None, skipped=0)
+    start, budget = {}, MAX_SCAN
+    for _, p, fid, size in reversed(files):
+        off = None if offs is None else offs.get(fid, 0)
+        if off is not None:
+            off = 0 if off > size else off
+            if size - off > budget:
+                hits["skipped"] += size - off - budget
+                off = size - budget
+            budget -= size - off
+        start[fid] = off
+    seed = {k: rx[k] for k in ("progress", "count") if k in rx}
+    for _, p, fid, size in files:
+        try:
+            if start[fid] is not None:
+                out["files"][fid] = read(p, start[fid], rx, hits)
+                continue
+            if seed and fid == files[-1][2]:
+                read(p, max(0, size - SEED_TAIL), seed, hits)
+            out["files"][fid] = size
+        except OSError:
+            continue
+    return {**out, **hits}
 
 
 def proc_table():
@@ -130,9 +180,9 @@ def main(spec):
     for i, job in jobs.items():
         r = res[i] = {}
         if job.get("log"):
-            r.update(scan(job["log"], job.get("off"), job.get("pats", {})))
+            r.update(scan_logs(job["log"], job.get("offs"), job.get("pats", {})))
         if job.get("activity"):
-            r["act"] = max(map(mtime, glob.glob(job["activity"])), default=0)
+            r["act"] = max(map(mtime, glob.glob(job["activity"], recursive=True)), default=0)
         if job.get("inbox"):
             try:
                 r["new"] = sorted(e.name for e in os.scandir(job["inbox"])

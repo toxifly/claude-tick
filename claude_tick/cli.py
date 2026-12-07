@@ -18,7 +18,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import cost, probe
-from .watch import DEFAULTS, Evaluator, hhmm, patterns, span, wid
+from .watch import DEFAULTS, Evaluator, hhmm, pace_text, patterns, span, wid
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "examples" / "watch.toml"
@@ -81,7 +81,7 @@ def poll(cfg, st, now):
     status = {}
     for host, watches in by_host.items():
         spec = {"since": st.get("inbox_since", now), "jobs": {
-            str(i): {"log": w.get("log"), "off": st["jobs"].get(wid(w), {}).get("off"),
+            str(i): {"log": w.get("log"), "offs": st["jobs"].get(wid(w), {}).get("offs"),
                      "pats": patterns(w), "activity": w.get("activity"), "tmux": w.get("tmux"),
                      "pgrep": w.get("pgrep"), "inbox": w.get("inbox")}
             for i, w in enumerate(watches)}}
@@ -166,6 +166,26 @@ def cmd_run(sd, session):
         time.sleep(max(1, min(cfg["settings"]["poll_s"], cap - (now - t0))))
 
 
+def review(w):
+    """Watch-file gaps that let a hang or a wrong ETA slip through. `skip_checks` in the
+    watch entry lists the ones that don't apply."""
+    checks = {
+        "progress": w.get("log") and not w.get("progress") and
+        "no `progress`: a heartbeat line keeps the log growing through a hang; "
+        "match a line printed only when work completes",
+        "count": w.get("log") and not w.get("count") and
+        "no `count`: the finish can't be projected nor the `eta` checked; "
+        "match the job's done/total line",
+        "eta": not w.get("eta") and not w.get("done") and
+        "no `eta` or `done`: nothing marks the end of this job",
+        "process": not (w.get("tmux") or w.get("pgrep")) and
+        "no `tmux` or `pgrep`: a crash, an idle process or its CPU load can't be seen",
+    }
+    skip = set(w.get("skip_checks", []))
+    return [f"{msg} (skip_checks = [\"{k}\"] if it doesn't apply)"
+            for k, msg in checks.items() if msg and k not in skip]
+
+
 def cmd_check(sd, session):
     cfg, now = load_cfg(sd), time.time()
     st = copy.deepcopy(load_state(sd))
@@ -175,9 +195,15 @@ def cmd_check(sd, session):
     print(f"{hhmm(now)} | {status_line(status)}")
     for w in cfg.get("watch", []):
         js = st["jobs"].get(wid(w), {})
-        gap = f" (longest normal gap {span(max(js['gaps']))})" if js.get("gaps") else ""
-        quiet = f", quiet {span(now - js['act'])}{gap}" if js.get("act") else ""
-        print(f"  {w['name']}{', done' if js.get('done') else ''}{quiet}")
+        parts = [w["name"], "done" if js.get("done") else "", pace_text(js)]
+        for key, label in (("silence", "quiet"), ("progress", "since progress")):
+            g = js.get(key, {})
+            if g.get("last"):
+                gap = f", longest normal gap {span(max(g['gaps']))}" if g.get("gaps") else ""
+                parts.append(f"{label} {span(now - g['last'])}{gap}")
+        print("  " + ", ".join(filter(None, parts)))
+        for problem in review(w):
+            print(f"    warning: {problem}")
     print("  new since the last poll: " + ("; ".join(ev.events + ev.soft) or "nothing"))
     print("  active conditions: " + (", ".join(st["latched"]) or "none"))
     print(f"  {nxt} | {p.summary()} | sleep cap {span(cap)}")
